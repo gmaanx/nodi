@@ -40,6 +40,7 @@ The invite link is the key to a group: anyone with it can join, unless the host 
 - QR creation is performed locally in the browser; the invite token is not sent to a third party.
 - "Đã chuyển đủ" ends a group: it is deleted from the database and from every member's device, and each device keeps one bill. The server holds only that bill, for 30 days, so members who open the app later still receive it; a device that stays away longer keeps its old copy of the group.
 - A bill can be exported as a PNG or as a link that holds the whole bill (names and amounts) in its URL fragment. It is not encrypted or signed: anyone with the link can read it.
+- "Chi tiết từng người" shows each person's share of every expense, what they paid up front, and how the two net out. "Sao chép chi tiết" copies the same reckoning as text. Bills carry the shares too; bills saved before this have totals only, and very long bills drop the shares from their link.
 - "Món riêng" handles one total where some items were only for some people, such as beer: each item is split among the people who had it and the rest among everyone. If the item's price is unknown, 20–50% of the total can be used as an estimate.
 - No payment is initiated or processed by nodi.
 

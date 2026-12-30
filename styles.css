@@ -216,6 +216,15 @@ button.person { border:0; background:transparent; font-weight:400; } button.pers
 .bill > ul,.bill > section,.bill-total { margin-top:20px; padding-top:20px; border-top:1px dashed #b9bdb3; }
 .bill ul { display:grid; gap:12px; } .bill section ul { margin-top:12px; gap:8px; }
 .bill li,.bill-total { display:flex; justify-content:space-between; gap:16px; } .bill li > span:first-child { min-width:0; overflow-wrap:anywhere; } .bill small { display:block; }
+/* One person's breakdown, on the detail page and on bills. */
+.person-list { border-top:1px solid var(--color-border); }
+.person-detail { border-bottom:1px solid var(--color-border); }
+.person-detail summary { display:flex; align-items:center; gap:12px; min-height:64px; padding:8px 0; cursor:pointer; list-style:none; touch-action:manipulation; } .person-detail summary::-webkit-details-marker { display:none; }
+.person-detail summary .row-main { flex:1; min-width:0; overflow-wrap:anywhere; font-weight:600; } .person-detail summary .icon { flex:none; width:18px; height:18px; color:var(--color-secondary); transform:rotate(-90deg); transition:transform 180ms var(--ease); } .person-detail[open] summary .icon { transform:rotate(90deg); }
+.person-detail summary:focus-visible { outline:2px solid var(--color-focus); outline-offset:2px; border-radius:8px; }
+.person-body { padding:0 0 20px; } .person-body h3 { margin:16px 0 8px; font-size:14px; line-height:20px; font-weight:400; color:var(--color-secondary); } .person-body h3:first-child { margin-top:0; }
+.person-body ul { display:grid; gap:8px; margin:0; padding:0; list-style:none; } .person-body li { display:flex; justify-content:space-between; gap:16px; } .person-body li > span:first-child { min-width:0; overflow-wrap:anywhere; } .person-body small { display:block; font-size:14px; line-height:20px; color:var(--color-secondary); } .person-body .sum { padding-top:8px; border-top:1px solid var(--color-border); font-weight:600; } .person-body .sum small { font-weight:400; }
+.bill .person-detail,.bill .person-body .sum { border-color:#d9dbd2; } .bill .person-detail:last-child { border-bottom:0; } .bill .person-detail summary { min-height:44px; } .bill .person-detail summary .row-main { font-weight:400; } .bill .person-body ul { margin-top:0; }
 .bill-total { font-size:22px; line-height:28px; font-weight:600; }
 .bill .to { gap:8px; } .bill-page .actions { margin-top:24px; } .bill-page .actions .button { flex:1 1 auto; } .bill-page > .hint { margin-top:12px; }
 .printing { animation:print 1.1s cubic-bezier(.3,0,.2,1) 160ms backwards; }

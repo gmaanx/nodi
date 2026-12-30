@@ -2,7 +2,7 @@ import { calculateBalances, settleBalances, pairwiseDebts, splitAmount, splitWit
 import { canEditExpense } from './ops.js';
 import { createSync, isShared } from './sync.js';
 import { debtWeb, setWebView, shortName } from './web.js';
-import { billTotal, encodeBill, decodeBill, drawBill } from './bill.js';
+import { makeBill, billText, splitText, personLines, billTotal, encodeBill, decodeBill, drawBill } from './bill.js';
 import { inkButtons } from './ink.js';
 import { toast, dismiss } from './toast.js';
 import QRCode from './vendor/qrcode.js';
@@ -73,7 +73,7 @@ function groupClosed(id, bill) {
   if (finishing === id) return;
   const watching = state.activeId === id && state.page !== 'home';
   removeGroup(id, bill);
-  if (watching) { state.activeId = null; state.bill = findBill(bill.t); go('bill', { replace: true }); toast('Mọi người đã chuyển đủ. Nhóm đã xóa, hóa đơn được giữ lại'); }
+  if (watching) { openPeople.clear(); state.activeId = null; state.bill = findBill(bill.t); go('bill', { replace: true }); toast('Mọi người đã chuyển đủ. Nhóm đã xóa, hóa đơn được giữ lại'); }
   else if (state.page === 'home') { stale = true; refresh(); }
 }
 const isHost = l => l?.hostId === me && !l.sync?.lost;
@@ -172,7 +172,7 @@ function renderLobby(l) {
     <div class="lobby-bar">${open ? button('Thêm khoản chi', 'expense', 'primary', 'plus') : ''}${button(l.status === 'settled' ? 'Xem các lần chuyển' : 'Quyết toán', 'settle', open ? 'secondary' : 'primary')}</div>
     ${bills}
     <section class="expenses" aria-labelledby="expenses-title"><div class="section-head"><h2 id="expenses-title">Khoản chi</h2>${expenses.length ? `<button type="button" class="text-button" data-action="history">Xem cả ${expenses.length} khoản</button>` : ''}</div>${expenses.length ? `<ul class="list">${shown.map(e => expenseRow(l, e, `${escapeHtml(memberName(l, e.payerId))} trả, chia ${e.participantIds.length} người${extraNote(e)} · ${dateLabel(e.createdAt)}`)).join('')}</ul>` : empty}</section>
-    <section class="people" aria-labelledby="people-title"><div class="section-head"><h2 id="people-title">Số dư từng người</h2></div>${error ? '' : balanceList(l, values)}<div class="people-actions">${button('Thành viên', 'members', 'secondary', 'people')}${button('Mời', 'invite', 'secondary', 'qr')}</div></section>
+    <section class="people" aria-labelledby="people-title"><div class="section-head"><h2 id="people-title">Số dư từng người</h2>${l.expenses.length && !error ? '<button type="button" class="text-button" data-action="detail">Xem chi tiết</button>' : ''}</div>${error ? '' : balanceList(l, values)}<div class="people-actions">${button('Thành viên', 'members', 'secondary', 'people')}${button('Mời', 'invite', 'secondary', 'qr')}</div></section>
   </main>`;
 }
 
@@ -197,27 +197,57 @@ function renderSettlement(l) {
   let moves, values;
   try { values = calculateBalances(l.members, l.expenses); moves = settleBalances(values); }
   catch (err) { return `<main id="main" tabindex="-1" class="narrow">${backTo('lobby', l.name)}${heading('Quyết toán')}<p class="form-error">${escapeHtml(err.message)}</p></main>`; }
-  if (!moves.length) return `<main id="main" tabindex="-1" class="narrow">${backTo('lobby', l.name)}${heading('Không ai nợ ai', l.expenses.length ? 'Các khoản đã trả vừa khớp phần của từng người, không cần chuyển thêm.' : 'Nhóm chưa có khoản chi nào để quyết toán.')}${isHost(l) && l.expenses.length && l.status !== 'archived' ? `<div class="actions">${button('Xóa nhóm, giữ hóa đơn', 'finish', 'primary')}</div>${finishHint}` : ''}</main>`;
+  if (!moves.length) return `<main id="main" tabindex="-1" class="narrow">${backTo('lobby', l.name)}${heading('Không ai nợ ai', l.expenses.length ? 'Các khoản đã trả vừa khớp phần của từng người, không cần chuyển thêm.' : 'Nhóm chưa có khoản chi nào để quyết toán.')}${l.expenses.length ? `<div class="actions">${isHost(l) && l.status !== 'archived' ? button('Xóa nhóm, giữ hóa đơn', 'finish', 'primary') : ''}${button('Xem chi tiết từng người', 'detail', 'secondary', 'people')}</div>${isHost(l) && l.status !== 'archived' ? finishHint : ''}` : ''}</main>`;
   const web = webFor(l, values, moves), done = l.status === 'settled';
   const rows = moves.map(m => `<li class="transfer-row"><span class="transfer-people"><span>${escapeHtml(memberName(l, m.from))}</span><span class="to">${icon('arrow')}<span class="sr-only">chuyển cho</span><span>${escapeHtml(memberName(l, m.to))}</span></span></span><span class="money strong">${money(m.amount, l)}</span></li>`).join('');
-  return `<main id="main" tabindex="-1" class="settle ${web ? '' : 'narrow'}"><div class="settle-main">${backTo('lobby', l.name)}${heading(done ? 'Nhóm đã quyết toán' : `Chuyển ${moves.length} lần là xong`, done ? 'Đây là các khoản mọi người đã chuyển.' : 'Mỗi dòng là một lần chuyển khoản, mọi người tự chuyển qua ngân hàng.')}<ul class="list">${rows}</ul><div class="actions">${isHost(l) && l.status !== 'archived' ? button(done ? 'Xóa nhóm, giữ hóa đơn' : 'Đã chuyển đủ', 'finish', 'primary') : ''}${savedBill(l) ? `<button type="button" class="button secondary" data-action="open-bill" data-id="${escapeHtml(savedBill(l).t)}">${icon('receipt')}Xem hóa đơn</button>` : ''}${button('Sao chép danh sách', 'copy-plan', 'secondary', 'copy')}</div>${isHost(l) && l.status !== 'archived' ? finishHint : ''}</div>${web}</main>`;
+  return `<main id="main" tabindex="-1" class="settle ${web ? '' : 'narrow'}"><div class="settle-main">${backTo('lobby', l.name)}${heading(done ? 'Nhóm đã quyết toán' : `Chuyển ${moves.length} lần là xong`, done ? 'Đây là các khoản mọi người đã chuyển.' : 'Mỗi dòng là một lần chuyển khoản, mọi người tự chuyển qua ngân hàng.')}<ul class="list">${rows}</ul><div class="actions">${isHost(l) && l.status !== 'archived' ? button(done ? 'Xóa nhóm, giữ hóa đơn' : 'Đã chuyển đủ', 'finish', 'primary') : ''}${savedBill(l) ? `<button type="button" class="button secondary" data-action="open-bill" data-id="${escapeHtml(savedBill(l).t)}">${icon('receipt')}Xem hóa đơn</button>` : ''}${button('Xem chi tiết từng người', 'detail', 'secondary', 'people')}${button('Sao chép chi tiết', 'copy-plan', 'secondary', 'copy')}</div>${isHost(l) && l.status !== 'archived' ? finishHint : ''}</div>${web}</main>`;
 }
 
 const billDate = iso => new Intl.DateTimeFormat('vi-VN', { day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(iso));
 const settledTime = l => l.settledAt || l.updatedAt;
 const savedBill = l => l.status === 'settled' ? (l.bills || []).find(b => b.t === settledTime(l)) : null;
 
+// The running group in the same shape as its future bill, so both explain themselves the same way.
+function liveBill(l) {
+  let moves = [];
+  try { moves = settlePlan(l); } catch { /* too many open balances: shares are still exact */ }
+  return makeBill({ name: l.name, currency: l.currency || 'VND', members: activeMembers(l), expenses: [...l.expenses].sort((a, b) => a.createdAt.localeCompare(b.createdAt)), moves, settledAt: settledTime(l) });
+}
+
+function personDetail(bill, i, m) {
+  const [, paid, share] = bill.m[i], who = k => escapeHtml(bill.m[k][0]), net = paid - share;
+  const line = (left, right, note = '', cls = '') => `<li class="${cls}"><span>${left}${note ? `<small>${note}</small>` : ''}</span><span class="money">${right}</span></li>`;
+  const parts = personLines(bill, i), had = parts.filter(x => x.part), bought = parts.filter(x => x.payer === i);
+  const moves = bill.x.filter(([from, to]) => from === i || to === i);
+  return `<h3>Phần phải chịu</h3><ul>${had.map(x => line(escapeHtml(x.text), m(x.part), `trong ${m(x.amount)}, ${who(x.payer)} trả`)).join('')}${line('Cộng', m(share), '', 'sum')}</ul>
+    <h3>Đã trả trước</h3><ul>${bought.map(x => line(escapeHtml(x.text), m(x.amount))).join('')}${line('Cộng', m(paid), '', 'sum')}</ul>
+    <h3>Sau cấn trừ</h3><ul>${line(net > 0 ? 'Được nhận' : net < 0 ? 'Cần trả' : 'Không nợ ai', m(Math.abs(net)), net ? `${m(Math.max(paid, share))} − ${m(Math.min(paid, share))}` : '', 'sum')}${moves.map(([from, to, n]) => line(from === i ? `Chuyển cho ${who(to)}` : `Nhận từ ${who(from)}`, m(n))).join('')}</ul>`;
+}
+
+// People whose breakdown is open, kept across redraws.
+const openPeople = new Set();
+const personRow = (bill, i, m, right) => `<details class="person-detail" data-person="${i}" ${openPeople.has(i) ? 'open' : ''}><summary><span class="row-main">${escapeHtml(bill.m[i][0])}</span>${right}${icon('back')}</summary><div class="person-body">${personDetail(bill, i, m)}</div></details>`;
+
+function renderDetail(l) {
+  const bill = liveBill(l), m = n => money(n, l), back = entry?.prev === 'settle' ? backTo('settle', 'Quyết toán') : backTo('lobby', l.name);
+  const right = ([, paid, share]) => `<span class="row-end"><span class="money strong">${m(share)}</span><span class="meta money ${paid > share ? 'positive' : paid < share ? 'negative' : ''}">${paid > share ? `Được nhận ${m(paid - share)}` : paid < share ? `Cần trả ${m(share - paid)}` : 'Không nợ ai'}</span></span>`;
+  return `<main id="main" tabindex="-1" class="narrow">${back}${heading('Chi tiết từng người', 'Chạm vào một người để xem họ chịu những khoản nào và cấn trừ ra sao.')}
+    <div class="person-list">${bill.m.map((x, i) => personRow(bill, i, m, right(x))).join('')}</div>
+    <h2 class="spaced">Từng khoản chia thế nào</h2><ul class="list">${bill.e.map(([text, amount, payer], k) => `<li class="expense-row"><span class="row-main"><span class="expense-name">${escapeHtml(text)}</span><span class="meta">${escapeHtml(bill.m[payer][0])} trả · ${escapeHtml(splitText(bill, k, m))}</span></span><span class="row-end"><span class="money strong">${m(amount)}</span></span></li>`).join('')}</ul>
+    <div class="actions">${button('Sao chép chi tiết', 'copy-plan', 'primary', 'copy')}</div></main>`;
+}
+
 function renderBill(bill) {
   const m = n => formatMoney(n, bill.c), who = i => escapeHtml(bill.m[i][0]), own = lobby();
   const line = (left, right, note = '') => `<li><span>${left}${note ? `<small>${note}</small>` : ''}</span><span class="money">${right}</span></li>`;
   return `<main id="main" tabindex="-1" class="bill-page">${backTo(own ? 'lobby' : 'home', own ? own.name : 'Trang chủ')}
     <article class="bill ${freshBill ? 'printing' : ''}"><header><h1>${escapeHtml(bill.n)}</h1><p>Quyết toán ${billDate(bill.t)}</p></header>
-      <ul>${bill.e.map(([text, amount, payer]) => line(escapeHtml(text), m(amount), `${who(payer)} trả`)).join('')}</ul>
+      <ul>${bill.e.map(([text, amount, payer], k) => line(escapeHtml(text), m(amount), `${who(payer)} trả${bill.s ? ` · ${escapeHtml(splitText(bill, k, m))}` : ''}`)).join('')}</ul>
       <p class="bill-total"><span>Tổng</span><span class="money">${m(billTotal(bill))}</span></p>
-      <section><h2>Phần mỗi người</h2><ul>${bill.m.map(([name, , share]) => line(escapeHtml(name), m(share))).join('')}</ul></section>
+      <section><h2>Phần mỗi người</h2>${bill.s ? bill.m.map(([, , share], i) => personRow(bill, i, m, `<span class="money">${m(share)}</span>`)).join('') : `<ul>${bill.m.map(([name, , share]) => line(escapeHtml(name), m(share))).join('')}</ul>`}</section>
       ${bill.x.length ? `<section><h2>Đã chuyển</h2><ul>${bill.x.map(([from, to, amount]) => line(`<span class="to">${who(from)}${icon('arrow')}<span class="sr-only">chuyển cho</span>${who(to)}</span>`, m(amount))).join('')}</ul></section>` : ''}
     </article>
-    <div class="actions">${button('Lưu ảnh', 'bill-image', 'primary', 'download')}${button('Sao chép liên kết', 'bill-link', 'secondary', 'copy')}${state.bills.includes(bill) ? button('Xóa hóa đơn', 'delete-bill', 'danger') : ''}</div>
+    <div class="actions">${button('Lưu ảnh', 'bill-image', 'primary', 'download')}${button('Sao chép chi tiết', 'copy-bill', 'secondary', 'copy')}${button('Sao chép liên kết', 'bill-link', 'secondary', 'arrow')}${state.bills.includes(bill) ? button('Xóa hóa đơn', 'delete-bill', 'danger') : ''}</div>
     <p class="hint">${isLocal ? 'Trang đang chạy trên máy này nên liên kết chưa mở được ở máy khác. Hãy gửi ảnh.' : 'Ai có liên kết đều xem được tên và số tiền trong hóa đơn.'}</p></main>`;
 }
 
@@ -309,7 +339,7 @@ const sheets = {
   expense: { title: () => state.editId ? 'Sửa khoản chi' : 'Thêm khoản chi', body: l => renderExpenseForm(l, state.editId) },
   'lobby-menu': { title: () => 'Tùy chọn nhóm', body: renderLobbyMenu },
 };
-const views = { lobby: renderLobby, members: renderMembers, settle: renderSettlement, history: renderHistory };
+const views = { lobby: renderLobby, members: renderMembers, settle: renderSettlement, history: renderHistory, detail: renderDetail };
 
 /* ---------- Rendering and motion ---------- */
 
@@ -537,6 +567,8 @@ const actions = {
   lobby: () => go('lobby'),
   members: () => go('members'),
   settle: () => go('settle'),
+  detail: l => { openPeople.clear(); openPeople.add(activeMembers(l).findIndex(m => m.userId === me)); go('detail'); },
+  'copy-bill': () => copyText(billText(state.bill, n => formatMoney(n, state.bill.c)), 'Đã sao chép chi tiết hóa đơn'),
   history: () => go('history'),
   'first-expense': () => { if (history.state?.prev === 'lobby') { addEventListener('popstate', () => openModal('expense'), { once: true }); history.back(); } else { go('lobby'); openModal('expense'); } },
   'open-lobby': (l, id) => { state.activeId = id; go('lobby'); },
@@ -577,8 +609,8 @@ const actions = {
     el.parentElement.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b === el)));
   },
   'copy-invite': l => copyText(inviteUrl(l), 'Đã sao chép liên kết mời'),
-  'copy-plan': l => copyText([l.name, ...settlePlan(l).map(m => `${memberName(l, m.from)} chuyển ${memberName(l, m.to)}: ${money(m.amount, l)}`)].join('\n'), 'Đã sao chép. Dán vào nhóm chat để mọi người cùng xem'),
-  'open-bill': (l, id) => { state.bill = findBill(id); if (state.bill) go('bill'); },
+  'copy-plan': l => copyText(billText(liveBill(l), n => money(n, l)), 'Đã sao chép. Dán vào nhóm chat để mọi người cùng xem'),
+  'open-bill': (l, id) => { state.bill = findBill(id); if (state.bill) { openPeople.clear(); go('bill'); } },
   'delete-bill': () => {
     if (!confirm('Xóa hóa đơn này khỏi máy của bạn? Không khôi phục được.')) return;
     saveBills(state.bills.filter(b => b !== state.bill)); state.bill = null;
@@ -628,7 +660,7 @@ const hostActions = {
     try {
       const bill = await shared.finish(l.id);
       removeGroup(l.id, bill);
-      state.activeId = null; state.bill = findBill(bill.t); freshBill = true;
+      openPeople.clear(); state.activeId = null; state.bill = findBill(bill.t); freshBill = true;
       go('bill', { replace: true }); toast('Đã xóa nhóm, hóa đơn được giữ lại');
     } catch (err) { if (el.isConnected) el.disabled = false; throw err; }
     finally { finishing = null; }
@@ -745,6 +777,8 @@ app.addEventListener('click', async e => {
     else await actions[action]?.(l, id, target);
   } catch (err) { toast(err.message, { kind: 'warn' }); }
 });
+
+app.addEventListener('toggle', e => { const i = Number(e.target.dataset?.person); if (e.target.matches('.person-detail')) openPeople[e.target.open ? 'add' : 'delete'](i); }, true);
 
 app.addEventListener('input', e => {
   if (e.target.matches('[data-money]')) formatMoneyInput(e.target);
