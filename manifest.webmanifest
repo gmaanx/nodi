@@ -1,0 +1,10 @@
+{
+  "name": "nodi. Chia tiền nhóm",
+  "short_name": "nodi.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F7F7F2",
+  "theme_color": "#223F35",
+  "lang": "vi",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}
