@@ -46,15 +46,24 @@ Buttons have clear primary, secondary, and destructive hierarchy. Inputs have vi
 One curve, `cubic-bezier(.22,1,.36,1)`: 150ms for feedback, 240–380ms for sheets and page changes. Motion explains a change and never delays information.
 
 - Focal moment: the debt web pulls every pairwise debt down to the final transfers, once on arrival. The transfer list is readable the whole time, and a toggle replays it.
-- Continuity: a group's name travels between its home row and its page (View Transitions).
+- Continuity: pages swap instantly, then content settles in 220ms from the direction of travel while a group's name glides between its row and its page. No View Transitions: they hold input while they run.
 - Feedback: totals count from their previous value, a new row lands with a fading accent tint, sheets leave faster than they arrive.
-- Primary and secondary buttons fill with their own inverse from the point the pointer enters, and drain where it leaves. The effect never leaves the button.
+- Button hover is ink (`ink.js`): a solid second skin with its own label spreads from the pointer with a loose edge. The layer exists only while hovered. Never use backdrop filters on buttons.
+- Notices (`toast.js`) are one liquid-glass pill at the top. Glass is reserved for them.
 - A newly saved bill prints out once, top to bottom.
 - Reduced motion keeps short fades and colour changes, and shows the debt web already settled.
 
 ## Interface signature
 
 The debt web (`web.js`) is the one rich element. It always draws real solver output and lives on the settlement page only. It appears for 3–8 people with a non-trivial result; plain sender → recipient rows always carry the same information, so nobody has to read the graph.
+
+## Choosing people
+
+People are picked from avatars with their given name below, never from a dropdown. Selected means filled avatar, check badge and bold name, so it does not rely on colour alone. In custom splits, parts nobody typed share the remainder automatically.
+
+## Navigation
+
+Every page is a history entry and the browser's Back closes an open sheet first. Unsaved form input asks before closing. Deleting an expense offers undo.
 
 ## Voice
 

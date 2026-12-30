@@ -55,3 +55,13 @@ test('pairwise debts net opposite directions and drop settled pairs', () => {
   ];
   assert.deepEqual(pairwiseDebts(expenses),[{from:'b',to:'a',amount:60},{from:'c',to:'b',amount:40}]);
 });
+
+test('large groups settle exactly and quickly', () => {
+  const balances={};
+  for(let i=0;i<8;i++){balances['d'+i]=-(1000+i*137);balances['c'+i]=1000+i*137;}
+  const start=performance.now(), moves=settleBalances(balances);
+  assert.ok(performance.now()-start<1000);
+  assert.equal(moves.length,8);
+  for(const m of moves){assert.ok(m.amount>0);balances[m.from]+=m.amount;balances[m.to]-=m.amount;}
+  assert.ok(Object.values(balances).every(n=>n===0));
+});

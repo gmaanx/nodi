@@ -53,33 +53,44 @@ export function pairwiseDebts(expenses) {
   });
 }
 
-// Enumerate exact net-balance partitions. Search is capped in settleBalances()
-// to keep a larger-than-target lobby from freezing a mobile browser.
+// Fewest transfers = people minus the most groups that already sum to zero.
+// Subsets are scored once each, so even a full group settles in milliseconds.
+const MAX_OPEN = 16;
 function exactSettle(balances) {
-  const initial = Object.entries(balances).filter(([, n]) => n !== 0).map(([id, amount]) => ({ id, amount }));
-  const memo = new Map();
-  function visit(items) {
-    const active = items.filter(x => x.amount !== 0);
-    if (active.length < 2) return [];
-    const key = JSON.stringify(active.map(({id,amount})=>[id,amount]).sort(([a],[b])=>String(a).localeCompare(String(b))));
-    if (memo.has(key)) return memo.get(key);
-    const first = active[0]; let best = null;
-    for (let i = 1; i < active.length; i++) {
-      const other = active[i];
-      if (Math.sign(first.amount) === Math.sign(other.amount)) continue;
-      const transfer = Math.min(Math.abs(first.amount), Math.abs(other.amount));
-      const from = first.amount < 0 ? first.id : other.id;
-      const to = first.amount > 0 ? first.id : other.id;
-      const next = active.map((x,j) => j === 0 ? { ...x, amount:x.amount - Math.sign(x.amount) * transfer } : j === i ? { ...x, amount:x.amount - Math.sign(x.amount) * transfer } : x);
-      const result = [{ from, to, amount:transfer }, ...visit(next)];
-      if (!best || result.length < best.length) best = result;
-      if (Math.abs(first.amount) === Math.abs(other.amount)) break;
-    }
-    const result = best || [];
-    memo.set(key, result);
-    return result;
+  const items = Object.entries(balances).filter(([, n]) => n !== 0).map(([id, amount]) => ({ id, amount }));
+  const n = items.length, size = 1 << n, sums = new Float64Array(size), groups = new Int8Array(size);
+  for (let mask = 1; mask < size; mask++) {
+    const low = mask & -mask;
+    sums[mask] = sums[mask ^ low] + items[31 - Math.clz32(low)].amount;
+    let best = 0;
+    for (let bits = mask; bits; bits &= bits - 1) best = Math.max(best, groups[mask ^ (bits & -bits)]);
+    groups[mask] = best + (sums[mask] === 0 ? 1 : 0);
   }
-  return visit(initial);
+  const moves = [];
+  let group = [];
+  for (let mask = size - 1; mask;) {
+    const target = groups[mask] - (sums[mask] === 0 ? 1 : 0);
+    let bit = 0;
+    for (let bits = mask; bits; bits &= bits - 1) { bit = bits & -bits; if (groups[mask ^ bit] === target) break; }
+    group.push({ ...items[31 - Math.clz32(bit)] });
+    mask ^= bit;
+    if (sums[mask] === 0) { moves.push(...settleGroup(group)); group = []; }
+  }
+  return moves;
+}
+
+// Largest debt meets largest credit; each transfer clears at least one person.
+function settleGroup(group) {
+  const byAmount = (a, b) => Math.abs(b.amount) - Math.abs(a.amount);
+  const debtors = group.filter(x => x.amount < 0).sort(byAmount), creditors = group.filter(x => x.amount > 0).sort(byAmount), moves = [];
+  for (let d = 0, c = 0; d < debtors.length && c < creditors.length;) {
+    const amount = Math.min(-debtors[d].amount, creditors[c].amount);
+    moves.push({ from: debtors[d].id, to: creditors[c].id, amount });
+    debtors[d].amount += amount; creditors[c].amount -= amount;
+    if (!debtors[d].amount) d++;
+    if (!creditors[c].amount) c++;
+  }
+  return moves;
 }
 
 export function settleBalances(balances) {
@@ -87,7 +98,8 @@ export function settleBalances(balances) {
   if (values.some(n => !Number.isSafeInteger(n))) throw new Error('Số dư không hợp lệ.');
   const sum = values.reduce((a, n) => a + BigInt(n), 0n);
   if (sum !== 0n) throw new Error('Tổng số dư phải bằng 0.');
-  if (values.filter(n=>n!==0).length > 14) throw new Error('Chỉ tính được khi có tối đa 14 người còn nợ hoặc được nhận. Nhóm này đang vượt mức đó.');
+  if (values.filter(n=>n!==0).length > MAX_OPEN) throw new Error(`Chỉ tính được khi có tối đa ${MAX_OPEN} người còn nợ hoặc được nhận. Nhóm này đang vượt mức đó.`);
+  if (!Number.isSafeInteger(values.reduce((a, n) => a + Math.max(0, n), 0))) throw new Error('Số dư vượt giới hạn an toàn.');
   return exactSettle(balances);
 }
 
