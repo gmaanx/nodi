@@ -48,8 +48,9 @@ One curve, `cubic-bezier(.22,1,.36,1)`: 150ms for feedback, 240–380ms for shee
 - Focal moment: the debt web pulls every pairwise debt down to the final transfers, once on arrival. The transfer list is readable the whole time, and a toggle replays it.
 - Continuity: a group's name travels between its home row and its page (View Transitions).
 - Feedback: totals count from their previous value, a new row lands with a fading accent tint, sheets leave faster than they arrive.
-- Home start buttons: hover or keyboard focus floods the page with its inverse from the pointer, and drains where it leaves. Home only, mouse and keyboard only.
-- Reduced motion inverts just the button, keeps short fades and colour changes, and shows the debt web already settled.
+- Primary and secondary buttons fill with their own inverse from the point the pointer enters, and drain where it leaves. The effect never leaves the button.
+- A newly saved bill prints out once, top to bottom.
+- Reduced motion keeps short fades and colour changes, and shows the debt web already settled.
 
 ## Interface signature
 
@@ -57,4 +58,4 @@ The debt web (`web.js`) is the one rich element. It always draws real solver out
 
 ## Voice
 
-Plain Vietnamese, sentence case, no exclamation marks. Name the thing people see: `khoản chi`, `số dư`, `quyết toán`, `thêm bằng tên` (never "hồ sơ giữ chỗ"). Errors say what is wrong and how to fix it. Never imply that groups sync between devices while they are stored in one browser. Spelling: `khóa`, `xóa`, `tùy`.
+Plain Vietnamese, sentence case, no exclamation marks. Name the thing people see: `khoản chi`, `số dư`, `quyết toán`, `thêm bằng tên` (never "hồ sơ giữ chỗ"). Errors say what is wrong and how to fix it. Do not make `nodi` the subject of a sentence ("nodi tính…"); say what the person does or sees. Never imply that groups sync between devices while they are stored in one browser. Spelling: `khóa`, `xóa`, `tùy`.

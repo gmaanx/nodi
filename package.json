@@ -7,7 +7,7 @@
   "scripts": {
     "start": "npm run build && node server.mjs",
     "test": "node --test",
-    "check": "node --check app.js && node --check web.js && node --check domain.js && node --check server.mjs",
+    "check": "node --check app.js && node --check web.js && node --check bill.js && node --check domain.js && node --check server.mjs",
     "build": "esbuild node_modules/qrcode/lib/browser.js --bundle --format=esm --platform=browser --outfile=vendor/qrcode.js"
   },
   "dependencies": {

@@ -29,6 +29,7 @@ Guest identity is a random browser-local identifier; it is not an authentication
 - Settlement uses exhaustive matching over net balances to find a minimum transfer plan. Exact search is capped at 14 non-zero balances; larger cases show an actionable limit instead of freezing the browser.
 - Removing members with financial references is blocked. A non-financial member can be retired without deleting historical records.
 - QR creation is performed locally in the browser; the invite token is not sent to a third party.
+- After settling, a host can save a bill: a frozen copy kept with the group, exportable as a PNG or as a link. The link holds the bill (names and amounts) in its URL fragment, so it opens on any device that can reach the site without a backend. It is not encrypted or signed: anyone with the link can read it.
 - No payment is initiated or processed by nodi.
 
 ## Security notes

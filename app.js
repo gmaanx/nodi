@@ -1,5 +1,6 @@
 import { calculateBalances, settleBalances, pairwiseDebts, splitAmount, canTransition, makeId, shortCode, formatMoney, makeMember, transitionLobby } from './domain.js';
-import { debtWeb, setWebView } from './web.js';
+import { debtWeb, setWebView, shortName } from './web.js';
+import { makeBill, billTotal, encodeBill, decodeBill, drawBill } from './bill.js';
 import QRCode from './vendor/qrcode.js';
 
 const app = document.querySelector('#app');
@@ -11,7 +12,7 @@ const guestId = localStorage.getItem(identityKey) || makeId(24);
 localStorage.setItem(identityKey, guestId);
 
 const loadLobbies = () => { try { const value = JSON.parse(localStorage.getItem(storeKey) || '{}'); return Array.isArray(value.lobbies) ? value.lobbies : []; } catch { return []; } };
-const state = { lobbies: loadLobbies(), page: 'home', activeId: null, modal: null, editId: null };
+const state = { lobbies: loadLobbies(), page: 'home', activeId: null, modal: null, editId: null, bill: null };
 const inviteParam = () => new URLSearchParams(location.search).get('invite');
 
 /* ---------- Helpers ---------- */
@@ -19,6 +20,8 @@ const inviteParam = () => new URLSearchParams(location.search).get('invite');
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const icons = {
   plus: '<path d="M12 5v14M5 12h14"/>',
+  receipt: '<path d="M5 3v18l2.5-1.5L10 21l2-1.5 2 1.5 2.5-1.5L19 21V3l-2.5 1.5L14 3l-2 1.5L10 3 7.5 4.5Z"/><path d="M9 10h6M9 14h6"/>',
+  download: '<path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/>',
   arrow: '<path d="M5 12h14m-7-7 7 7-7 7"/>',
   back: '<path d="m15 18-6-6 6-6"/>',
   sliders: '<path d="M20 7h-9M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>',
@@ -74,7 +77,7 @@ function renderHome() {
     const { values, error } = tryBalances(l), mine = myMember(l), net = values[mine?.id] || 0;
     return `<li><button type="button" class="lobby-row" data-action="open-lobby" data-id="${l.id}"><span class="row-main"><span class="lobby-title">${escapeHtml(l.name)}</span><span class="meta">${activeMembers(l).length} người · ${statusLabel(l.status)} · ${dateLabel(l.updatedAt)}</span></span><span class="row-end"><span class="money strong">${money(total(l), l)}</span>${mine && !error && l.expenses.length ? `<span class="meta money ${net > 0 ? 'positive' : net < 0 ? 'negative' : ''}">${standing(net, l)}</span>` : ''}</span></button></li>`;
   }).join('');
-  return `<main id="main" tabindex="-1" class="home ${recent.length ? '' : 'bare'}"><div class="home-intro"><h1>Chia tiền nhóm</h1><p>Ghi lại ai trả gì, nodi tính ai chuyển cho ai.</p><div class="actions">${button('Tạo nhóm', 'create', 'primary flips', 'plus')}${button('Nhập mã nhóm', 'join', 'secondary flips', 'qr')}</div></div>${recent.length ? `<section class="home-side" aria-labelledby="recent-title"><h2 id="recent-title">Nhóm gần đây</h2><ul class="list">${rows}</ul></section>` : ''}</main>`;
+  return `<main id="main" tabindex="-1" class="home ${recent.length ? '' : 'bare'}"><div class="home-intro"><h1>Chia tiền nhóm</h1><p>Ghi lại ai trả gì, xem ai cần chuyển cho ai.</p><div class="actions">${button('Tạo nhóm', 'create', 'primary', 'plus')}${button('Nhập mã nhóm', 'join', 'secondary', 'qr')}</div></div>${recent.length ? `<section class="home-side" aria-labelledby="recent-title"><h2 id="recent-title">Nhóm gần đây</h2><ul class="list">${rows}</ul></section>` : ''}</main>`;
 }
 
 function renderCreate() {
@@ -109,14 +112,16 @@ function renderLobby(l) {
   const alone = people.length < 2;
   const empty = alone
     ? `<div class="empty"><p>Nhóm mới có mình bạn. Thêm tên những người đi cùng để chia khoản chi cho họ.</p>${isHost(l) && open ? button('Thêm người', 'members', 'secondary', 'people') : ''}</div>`
-    : '<div class="empty"><p>Chưa có khoản chi. Ghi khoản đầu tiên, nodi sẽ chia và cập nhật số dư từng người.</p></div>';
+    : '<div class="empty"><p>Chưa có khoản chi. Ghi khoản đầu tiên để thấy số dư từng người.</p></div>';
   const closed = open ? '' : `<div class="callout row"><span>${l.status === 'archived' ? 'Nhóm đã lưu trữ, chỉ còn để xem.' : `Nhóm ${statusLabel(l.status).toLocaleLowerCase('vi')}. Mở lại nếu cần ghi hoặc sửa khoản chi.`}</span>${isHost(l) && canTransition(l.status, 'active') ? button('Mở lại', 'toggle-lock', 'secondary') : ''}</div>`;
+  const bills = l.bills?.length ? `<section class="bills" aria-labelledby="bills-title"><div class="section-head"><h2 id="bills-title">Hóa đơn đã lưu</h2></div><ul class="list">${[...l.bills].reverse().map(b => `<li><button type="button" class="expense-row" data-action="open-bill" data-id="${escapeHtml(b.t)}"><span class="row-main"><span>${billDate(b.t)}</span><span class="meta">${b.e.length} khoản, ${b.m.length} người</span></span><span class="money strong">${money(billTotal(b), l)}</span></button></li>`).join('')}</ul></section>` : '';
   return `<main id="main" tabindex="-1" class="lobby">
     <header class="lobby-head">${backTo('home', 'Các nhóm')}<div class="titleline"><h1 class="group-title">${escapeHtml(l.name)}</h1><button type="button" class="icon-button" data-action="lobby-menu" aria-label="Tùy chọn nhóm">${icon('more')}</button></div><p class="meta">${people.length} người · ${statusLabel(l.status)}</p></header>
     ${error ? `<p class="form-error wide">${escapeHtml(error)} Số dư tạm thời chưa tính được.</p>` : ''}
     <section class="summary" aria-label="Tổng quan"><div><span class="meta">Cả nhóm đã chi</span><strong class="figure money" data-tween="total-${l.id}" data-value="${total(l)}">${money(total(l), l)}</strong></div>${mine ? `<div><span class="meta">${net > 0 ? 'Bạn được nhận' : net < 0 ? 'Bạn cần trả' : 'Số dư của bạn'}</span><strong class="figure small money ${net > 0 ? 'positive' : net < 0 ? 'negative' : ''}" data-tween="net-${l.id}" data-value="${Math.abs(net)}">${money(Math.abs(net), l)}</strong></div>` : ''}</section>
     ${closed}
-    <div class="lobby-bar">${open ? button('Thêm khoản chi', 'expense', 'primary', 'plus') : ''}${button('Quyết toán', 'settle', open ? 'secondary' : 'primary')}</div>
+    <div class="lobby-bar">${open ? button('Thêm khoản chi', 'expense', 'primary', 'plus') : ''}${button(l.status === 'settled' ? 'Xem các lần chuyển' : 'Quyết toán', 'settle', open ? 'secondary' : 'primary')}</div>
+    ${bills}
     <section class="expenses" aria-labelledby="expenses-title"><div class="section-head"><h2 id="expenses-title">Khoản chi</h2>${expenses.length ? `<button type="button" class="text-button" data-action="history">Xem cả ${expenses.length} khoản</button>` : ''}</div>${expenses.length ? `<ul class="list">${shown.map(e => expenseRow(l, e, `${escapeHtml(memberName(l, e.payerId))} trả, chia ${e.participantIds.length} người · ${dateLabel(e.createdAt)}`)).join('')}</ul>` : empty}</section>
     <section class="people" aria-labelledby="people-title"><div class="section-head"><h2 id="people-title">Số dư từng người</h2></div>${error ? '' : balanceList(l, values)}<div class="people-actions">${button('Thành viên', 'members', 'secondary', 'people')}${button('Mời', 'invite', 'secondary', 'qr')}</div></section>
   </main>`;
@@ -131,7 +136,7 @@ function renderMembers(l) {
   }).join('');
   const claims = (l.pendingClaims || []).map(c => `<li class="member-row"><span class="row-main"><span class="member-name">${escapeHtml(c.name)}</span><span class="meta">${c.memberId ? `Nhận là ${escapeHtml(memberName(l, c.memberId))} trong nhóm` : 'Muốn vào nhóm'}</span></span>${host ? `<button type="button" class="button secondary" data-action="approve-claim" data-id="${c.id}">Duyệt</button>` : ''}</li>`).join('');
   const add = host && l.status === 'active'
-    ? `<form class="add-row" data-form="add-member"><div class="field"><label for="new-member">Thêm người bằng tên</label><input class="input" id="new-member" name="name" required maxlength="40" autocomplete="off" placeholder="Ví dụ: Lan"></div><button class="button primary" type="submit">Thêm</button>${formError}</form><p class="hint">Họ không cần mở nodi. Bạn ghi và chia khoản chi thay họ.</p>`
+    ? `<form class="add-row" data-form="add-member"><div class="field"><label for="new-member">Thêm người bằng tên</label><input class="input" id="new-member" name="name" required maxlength="40" autocomplete="off" placeholder="Ví dụ: Lan"></div><button class="button primary" type="submit">Thêm</button>${formError}</form><p class="hint">Họ không cần cài hay đăng nhập gì. Bạn ghi khoản chi thay họ.</p>`
     : `<p class="callout">${host ? 'Mở lại nhóm để thêm người.' : 'Chỉ chủ nhóm thêm được người.'}</p>`;
   return `<main id="main" tabindex="-1" class="narrow">${backTo('lobby', l.name)}${heading('Thành viên', `${people.length} người trong nhóm`)}${add}${error ? `<p class="form-error">${escapeHtml(error)}</p>` : ''}${claims ? `<h2 class="spaced">Chờ duyệt</h2><ul class="list">${claims}</ul><h2 class="spaced">Trong nhóm</h2>` : ''}<ul class="list ${claims ? '' : 'spaced'}">${rows}</ul></main>`;
 }
@@ -145,7 +150,27 @@ function renderSettlement(l) {
   if (!moves.length) return `<main id="main" tabindex="-1" class="narrow">${backTo('lobby', l.name)}${heading('Không ai nợ ai', l.expenses.length ? 'Các khoản đã trả vừa khớp phần của từng người, không cần chuyển thêm.' : 'Nhóm chưa có khoản chi nào để quyết toán.')}</main>`;
   const web = webFor(l, values, moves), done = l.status === 'settled';
   const rows = moves.map(m => `<li class="transfer-row"><span class="transfer-people"><span>${escapeHtml(memberName(l, m.from))}</span><span class="to">${icon('arrow')}<span class="sr-only">chuyển cho</span><span>${escapeHtml(memberName(l, m.to))}</span></span></span><span class="money strong">${money(m.amount, l)}</span></li>`).join('');
-  return `<main id="main" tabindex="-1" class="settle ${web ? '' : 'narrow'}"><div class="settle-main">${backTo('lobby', l.name)}${heading(done ? 'Nhóm đã quyết toán' : `Chuyển ${moves.length} lần là xong`, done ? 'Đây là các khoản mọi người đã chuyển.' : 'Mỗi dòng là một lần chuyển khoản. nodi không giữ hay chuyển tiền thay bạn.')}<ul class="list">${rows}</ul><div class="actions">${isHost(l) && ['active', 'locked', 'settling'].includes(l.status) ? button('Đã chuyển đủ', 'mark-settled', 'primary') : ''}${button('Sao chép danh sách', 'copy-plan', 'secondary', 'copy')}</div></div>${web}</main>`;
+  return `<main id="main" tabindex="-1" class="settle ${web ? '' : 'narrow'}"><div class="settle-main">${backTo('lobby', l.name)}${heading(done ? 'Nhóm đã quyết toán' : `Chuyển ${moves.length} lần là xong`, done ? 'Đây là các khoản mọi người đã chuyển.' : 'Mỗi dòng là một lần chuyển khoản, mọi người tự chuyển qua ngân hàng.')}<ul class="list">${rows}</ul><div class="actions">${isHost(l) && ['active', 'locked', 'settling'].includes(l.status) ? button('Đã chuyển đủ', 'mark-settled', 'primary') : ''}${done ? billButton(l, 'primary') : ''}${button('Sao chép danh sách', 'copy-plan', 'secondary', 'copy')}</div></div>${web}</main>`;
+}
+
+const billDate = iso => new Intl.DateTimeFormat('vi-VN', { day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(iso));
+const settledTime = l => l.settledAt || l.updatedAt;
+const savedBill = l => l.status === 'settled' ? (l.bills || []).find(b => b.t === settledTime(l)) : null;
+const billButton = (l, cls) => savedBill(l) ? `<button type="button" class="button ${cls}" data-action="open-bill" data-id="${escapeHtml(savedBill(l).t)}">${icon('receipt')}Xem hóa đơn</button>` : isHost(l) ? button('Lưu hóa đơn', 'save-bill', cls, 'receipt') : '';
+
+function renderBill(bill) {
+  const m = n => formatMoney(n, bill.c), who = i => escapeHtml(bill.m[i][0]), own = lobby();
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+  const line = (left, right, note = '') => `<li><span>${left}${note ? `<small>${note}</small>` : ''}</span><span class="money">${right}</span></li>`;
+  return `<main id="main" tabindex="-1" class="bill-page">${backTo(own ? 'lobby' : 'home', own ? own.name : 'Trang chủ')}
+    <article class="bill ${freshBill ? 'printing' : ''}"><header><h1>${escapeHtml(bill.n)}</h1><p>Quyết toán ${billDate(bill.t)}</p></header>
+      <ul>${bill.e.map(([text, amount, payer]) => line(escapeHtml(text), m(amount), `${who(payer)} trả`)).join('')}</ul>
+      <p class="bill-total"><span>Tổng</span><span class="money">${m(billTotal(bill))}</span></p>
+      <section><h2>Phần mỗi người</h2><ul>${bill.m.map(([name, , share]) => line(escapeHtml(name), m(share))).join('')}</ul></section>
+      ${bill.x.length ? `<section><h2>Đã chuyển</h2><ul>${bill.x.map(([from, to, amount]) => line(`<span class="to">${who(from)}${icon('arrow')}<span class="sr-only">chuyển cho</span>${who(to)}</span>`, m(amount))).join('')}</ul></section>` : ''}
+    </article>
+    <div class="actions">${button('Lưu ảnh', 'bill-image', 'primary', 'download')}${button('Sao chép liên kết', 'bill-link', 'secondary', 'copy')}</div>
+    <p class="hint">${local ? 'Trang đang chạy trên máy này nên liên kết chưa mở được ở máy khác. Hãy gửi ảnh.' : 'Ai có liên kết đều xem được tên và số tiền trong hóa đơn.'}</p></main>`;
 }
 
 function renderHistory(l) {
@@ -164,7 +189,7 @@ function renderSettings() {
   return `<main id="main" tabindex="-1" class="narrow">${backTo('home', 'Trang chủ')}${heading('Cài đặt')}
     ${row('Giao diện', 'Sáng, tối hoặc theo máy', `<div class="segments" role="group" aria-label="Giao diện">${[['system', 'Theo máy'], ['light', 'Sáng'], ['dark', 'Tối']].map(([v, t]) => `<button type="button" data-action="theme" data-theme-value="${v}" aria-pressed="${theme === v}">${t}</button>`).join('')}</div>`)}
     ${row('Sao lưu', 'Tải mọi nhóm về máy dưới dạng tệp JSON', button('Tải bản sao lưu', 'export'))}
-    ${row('Mã trình duyệt', 'Giúp nodi nhận ra bạn ở trình duyệt này. Mã không mở được nhóm trên máy khác.', button('Sao chép', 'copy-identity', 'secondary', 'copy'))}
+    ${row('Mã trình duyệt', 'Dùng để nhận ra bạn trong nhóm ở trình duyệt này. Không mở được nhóm trên máy khác.', button('Sao chép', 'copy-identity', 'secondary', 'copy'))}
     ${row('Xóa dữ liệu', 'Xóa mọi nhóm và khoản chi khỏi trình duyệt này', button('Xóa tất cả', 'clear-data', 'danger'))}
     <p class="callout">Nhóm chỉ nằm trong trình duyệt này. Xóa dữ liệu trình duyệt cũng xóa luôn nhóm, nên hãy tải bản sao lưu trước.</p></main>`;
 }
@@ -177,7 +202,7 @@ function renderInvite(l) {
 
 function renderExpenseForm(l, editId) {
   const e = editId ? l.expenses.find(x => x.id === editId) : null, people = activeMembers(l), payer = e?.payerId || myMember(l)?.id || l.hostMemberId;
-  return `<form class="form" data-form="expense" data-edit="${editId || ''}"><div class="field"><label for="expense-amount">Số tiền</label><div class="amount-field"><input id="expense-amount" name="amount" class="input" data-money inputmode="numeric" autocomplete="off" required value="${grouped(e?.amount)}" placeholder="0"><span aria-hidden="true">₫</span></div></div><div class="field"><label for="expense-description">Chi cho việc gì?</label><input class="input" id="expense-description" name="description" maxlength="100" required autocomplete="off" value="${escapeHtml(e?.description || '')}" placeholder="Ví dụ: Bữa tối"></div><div class="field"><label for="expense-payer">Ai đã trả?</label><select class="input" id="expense-payer" name="payer">${people.map(m => `<option value="${m.id}" ${m.id === payer ? 'selected' : ''}>${escapeHtml(m.name)}</option>`).join('')}</select></div><details ${e && (e.custom || e.participantIds.length < people.length) ? 'open' : ''}><summary>Chọn người và cách chia</summary><div class="field"><label for="split-mode">Cách chia</label><select id="split-mode" class="input" name="mode"><option value="equal">Chia đều</option><option value="custom" ${e?.custom ? 'selected' : ''}>Nhập phần từng người</option></select></div><fieldset><legend>Chia cho</legend>${people.map(m => `<div class="share-row"><label class="check-row"><input type="checkbox" name="participant" value="${m.id}" ${!e || e.participantIds.includes(m.id) ? 'checked' : ''}><span>${escapeHtml(m.name)}</span></label><input class="input share" data-money data-share="${m.id}" inputmode="numeric" autocomplete="off" placeholder="0" aria-label="Phần của ${escapeHtml(m.name)}" value="${e?.custom ? grouped(e.shares?.[m.id]) : ''}"></div>`).join('')}</fieldset></details><output class="split-note" for="expense-amount split-mode" data-split></output>${formError}<button class="button primary full" type="submit">${e ? 'Lưu thay đổi' : 'Thêm khoản chi'}</button></form>`;
+  return `<form class="form" data-form="expense" data-edit="${editId || ''}"><div class="field"><label for="expense-amount">Số tiền</label><div class="amount-field"><input id="expense-amount" name="amount" class="input" data-money inputmode="numeric" autocomplete="off" required value="${grouped(e?.amount)}" placeholder="0"><span aria-hidden="true">₫</span></div></div><div class="field"><label for="expense-description">Chi cho việc gì?</label><input class="input" id="expense-description" name="description" maxlength="100" required autocomplete="off" value="${escapeHtml(e?.description || '')}" placeholder="Ví dụ: Bữa tối"></div><fieldset class="payers"><legend>Ai đã trả?</legend><div>${people.map(m => `<label class="payer"><input type="radio" name="payer" value="${m.id}" required aria-label="${escapeHtml(m.name)}" ${m.id === payer ? 'checked' : ''}><span class="avatar" aria-hidden="true">${initial(shortName(m.name))}</span><span class="payer-name" title="${escapeHtml(m.name)}">${escapeHtml(shortName(m.name))}</span></label>`).join('')}</div></fieldset><details ${e && (e.custom || e.participantIds.length < people.length) ? 'open' : ''}><summary>Chọn người và cách chia</summary><div class="field"><label for="split-mode">Cách chia</label><select id="split-mode" class="input" name="mode"><option value="equal">Chia đều</option><option value="custom" ${e?.custom ? 'selected' : ''}>Nhập phần từng người</option></select></div><fieldset><legend>Chia cho</legend>${people.map(m => `<div class="share-row"><label class="check-row"><input type="checkbox" name="participant" value="${m.id}" ${!e || e.participantIds.includes(m.id) ? 'checked' : ''}><span>${escapeHtml(m.name)}</span></label><input class="input share" data-money data-share="${m.id}" inputmode="numeric" autocomplete="off" placeholder="0" aria-label="Phần của ${escapeHtml(m.name)}" value="${e?.custom ? grouped(e.shares?.[m.id]) : ''}"></div>`).join('')}</fieldset></details><output class="split-note" for="expense-amount split-mode" data-split></output>${formError}<button class="button primary full" type="submit">${e ? 'Lưu thay đổi' : 'Thêm khoản chi'}</button></form>`;
 }
 
 function renderLobbyMenu(l) {
@@ -205,6 +230,7 @@ const views = { lobby: renderLobby, members: renderMembers, settle: renderSettle
 let entering = true;   // true only while drawing a page the user just arrived at
 let shownModal = null; // keeps an open sheet from replaying its entrance
 let opener = null;     // control to refocus once a sheet closes
+let freshBill = false; // true while a just-saved bill prints out
 let freshId = null;    // row that was just added or changed
 let webTimer = 0;
 const lastValues = new Map();
@@ -212,7 +238,7 @@ const motionOk = () => !matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 function render() {
   const l = lobby(), page = state.page;
-  const content = page === 'create' ? renderCreate() : page === 'join' ? renderJoin() : page === 'settings' ? renderSettings() : views[page] && l ? views[page](l) : renderHome();
+  const content = page === 'create' ? renderCreate() : page === 'join' ? renderJoin() : page === 'settings' ? renderSettings() : page === 'bill' && state.bill ? renderBill(state.bill) : views[page] && l ? views[page](l) : renderHome();
   const sheet = l && sheets[state.modal];
   const dialog = sheet ? `<dialog class="sheet ${shownModal === state.modal ? 'settled' : ''}" aria-labelledby="sheet-title"><div class="sheet-body"><div class="sheet-head"><h2 id="sheet-title">${sheet.title(l)}</h2><button type="button" class="icon-button" data-action="close-modal" aria-label="Đóng">${icon('close')}</button></div>${sheet.body(l)}</div></dialog>` : '';
   app.innerHTML = `<header class="topbar"><a class="wordmark" href="/" data-action="home" aria-label="nodi, trang chủ">nodi.</a><button type="button" class="icon-button" data-action="settings" aria-label="Cài đặt">${icon('sliders')}</button></header>${content}${dialog}`;
@@ -222,6 +248,7 @@ function render() {
   if (entering) playWeb();
   entering = false;
   freshId = null;
+  freshBill = false;
 }
 
 function openSheet(l) {
@@ -256,7 +283,7 @@ function openModal(type) {
 // Page changes cross-fade; a group's name travels between its row and its page.
 function go(page) {
   const from = state.page;
-  unflip();
+  if (location.hash.startsWith('#bill=')) history.replaceState(null, '', location.pathname + location.search);
   const nameRow = () => { const el = app.querySelector(`.lobby-row[data-id="${state.activeId}"] .lobby-title`); if (el) el.style.viewTransitionName = 'group-title'; };
   if (from === 'home' && page === 'lobby') nameRow();
   state.page = page; state.modal = null; state.editId = null;
@@ -288,48 +315,20 @@ function tweenFigures() {
   });
 }
 
-// Hovering a start button floods the whole page with its inverse, spreading
-// from the pointer and draining to wherever the pointer leaves.
-const flood = document.querySelector('#flood');
-let floodTimer = 0;
-const circle = (radius, x, y) => `circle(${radius}px at ${x}px ${y}px)`;
-function flip(x, y) {
-  clearTimeout(floodTimer);
-  if (!motionOk() || flood.classList.contains('on')) return;
-  if (getComputedStyle(flood).visibility === 'hidden') {
-    flood.style.transition = 'none';
-    flood.style.clipPath = circle(0, x, y);
-    flood.getBoundingClientRect();
-    flood.style.transition = '';
-  }
-  flood.classList.add('on');
-  flood.style.clipPath = circle(Math.ceil(Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y))) + 2, x, y);
+// Buttons fill with their own inverse, spreading from where the pointer enters
+// and draining to where it leaves.
+const inkable = '.button.primary, .button.secondary';
+function ink(el, x, y, on) {
+  const box = el.getBoundingClientRect();
+  const place = () => { el.style.setProperty('--x', `${Math.round(x - box.x)}px`); el.style.setProperty('--y', `${Math.round(y - box.y)}px`); };
+  if (on && !el.classList.contains('inked')) { el.classList.add('ink-set'); place(); void getComputedStyle(el, '::after').clipPath; el.classList.remove('ink-set'); }
+  else if (!on) place();
+  el.classList.toggle('inked', on);
 }
-function unflip(x, y) {
-  clearTimeout(floodTimer);
-  if (!flood.classList.contains('on')) return;
-  flood.classList.remove('on');
-  flood.style.clipPath = x === undefined ? flood.style.clipPath.replace(/^circle\([^ ]+/, 'circle(0px') : circle(0, x, y);
-}
-app.addEventListener('pointerover', e => {
-  const el = e.target.closest('.flips');
-  if (!el || e.pointerType !== 'mouse' || el.contains(e.relatedTarget)) return;
-  clearTimeout(floodTimer);
-  // A short pause ignores a pointer that is only passing through.
-  floodTimer = setTimeout(() => { if (el.isConnected) flip(e.clientX, e.clientY); }, 60);
+for (const [type, on] of [['pointerover', true], ['pointerout', false]]) app.addEventListener(type, e => {
+  const el = e.target.closest(inkable);
+  if (el && e.pointerType === 'mouse' && !el.contains(e.relatedTarget)) ink(el, e.clientX, e.clientY, on);
 });
-app.addEventListener('pointerout', e => {
-  const el = e.target.closest('.flips');
-  if (!el || el.contains(e.relatedTarget)) return;
-  clearTimeout(floodTimer);
-  floodTimer = setTimeout(() => unflip(e.clientX, e.clientY), 90);
-});
-app.addEventListener('focusin', e => {
-  if (!e.target.matches('.flips:focus-visible')) return;
-  const box = e.target.getBoundingClientRect();
-  flip(box.x + box.width / 2, box.y + box.height / 2);
-});
-app.addEventListener('focusout', e => { if (e.target.matches('.flips')) floodTimer = setTimeout(unflip, 90); });
 
 function playWeb() {
   clearTimeout(webTimer);
@@ -422,6 +421,15 @@ const actions = {
   },
   'copy-invite': l => copyText(inviteUrl(l), 'Đã sao chép liên kết mời'),
   'copy-plan': l => copyText([l.name, ...settlePlan(l).map(m => `${memberName(l, m.from)} chuyển ${memberName(l, m.to)}: ${money(m.amount, l)}`)].join('\n'), 'Đã sao chép. Dán vào nhóm chat để mọi người cùng xem'),
+  'open-bill': (l, id) => { state.bill = l?.bills?.find(b => b.t === id) || null; if (state.bill) go('bill'); },
+  'bill-link': async () => { const url = new URL('/', location.href); url.hash = `bill=${await encodeBill(state.bill)}`; await copyText(url.toString(), 'Đã sao chép liên kết hóa đơn'); },
+  'bill-image': async () => {
+    const bill = state.bill, blob = await drawBill(bill, { money: n => formatMoney(n, bill.c), date: billDate, font: getComputedStyle(document.body).fontFamily });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = `hoa-don-${bill.t.slice(0, 10)}.png`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    toast('Đã lưu ảnh hóa đơn');
+  },
   'copy-identity': () => copyText(guestId, 'Đã sao chép mã trình duyệt'),
   'share-invite': async l => { try { await navigator.share({ title: `Vào nhóm ${l.name}`, url: inviteUrl(l) }); } catch (err) { if (err.name !== 'AbortError') copyText(inviteUrl(l), 'Đã sao chép liên kết mời'); } },
   export: () => {
@@ -454,7 +462,15 @@ const hostActions = {
   },
   'mark-settled': l => {
     updateLobby(l.id, x => transitionLobby(x.status === 'settling' ? x : transitionLobby(x, 'settling'), 'settled'));
-    go('lobby'); toast('Nhóm đã quyết toán');
+    patchLobby(l.id, { settledAt: now() });
+    go('settle'); toast('Nhóm đã quyết toán');
+  },
+  'save-bill': l => {
+    if (l.status !== 'settled') return;
+    const settledAt = settledTime(l);
+    const bill = makeBill({ name: l.name, currency: l.currency || 'VND', members: activeMembers(l), expenses: [...l.expenses].sort((a, b) => -byNewest(a, b)), moves: settlePlan(l), settledAt });
+    patchLobby(l.id, x => ({ settledAt, bills: [...(x.bills || []), bill] }));
+    state.bill = bill; freshBill = true; go('bill');
   },
   'transfer-host': l => {
     const next = transferCandidate(l);
@@ -481,14 +497,14 @@ const hostActions = {
   },
 };
 
-app.addEventListener('click', e => {
+app.addEventListener('click', async e => {
   const target = e.target.closest('[data-action]');
   if (!target) return;
   if (target.matches('a')) { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); }
   const { action, id } = target.dataset, l = lobby();
   try {
     if (hostActions[action]) { if (isHost(l)) hostActions[action](l, id); }
-    else actions[action]?.(l, id, target);
+    else await actions[action]?.(l, id, target);
   } catch (err) { toast(err.message); }
 });
 
@@ -508,7 +524,7 @@ const submits = {
   join(data) {
     const code = String(data.get('code') || '').trim().toUpperCase(), token = inviteParam();
     const target = (token && state.lobbies.find(l => l.inviteToken === token)) || state.lobbies.find(l => l.code === code);
-    if (!target) throw Error('Không có nhóm nào dùng mã này trên trình duyệt này. Kiểm tra lại mã, hoặc mở nodi ở trình duyệt đã tạo nhóm.');
+    if (!target) throw Error('Không có nhóm nào dùng mã này trên trình duyệt này. Kiểm tra lại mã, hoặc mở lại bằng trình duyệt đã tạo nhóm.');
     state.activeId = target.id;
     if (target.members.some(m => m.userId === guestId)) return go('lobby');
     const member = { ...makeMember(data.get('name')), userId: guestId }, claimId = String(data.get('claimMember') || '');
@@ -553,6 +569,15 @@ app.addEventListener('submit', async e => {
 
 window.addEventListener('storage', e => { if (e.key === storeKey) { state.lobbies = loadLobbies(); render(); } });
 
+async function openBillLink() {
+  if (!location.hash.startsWith('#bill=')) return false;
+  try { state.bill = await decodeBill(location.hash.slice(6)); state.activeId = null; state.modal = null; state.page = 'bill'; }
+  catch (err) { state.page = 'home'; toast(err.message); }
+  entering = true; render();
+  return true;
+}
+window.addEventListener('hashchange', openBillLink);
+
 applyTheme();
 if (inviteParam()) state.page = 'join';
-render();
+if (!await openBillLink()) render();

@@ -4,7 +4,7 @@ const W = 360, CX = 180, CY = 140, RX = 122, RY = 80, R = 20;
 const round = n => Math.round(n * 10) / 10;
 
 // Vietnamese given names come last, so that is the part worth keeping.
-function shortName(full) {
+export function shortName(full) {
   const name = full.trim(), short = name.length > 10 ? name.split(/\s+/).pop() : name;
   return short.length > 10 ? `${short.slice(0, 9)}…` : short;
 }
