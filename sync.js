@@ -1,12 +1,12 @@
 // Keeps shared groups the same on every device. A group stays in this browser
 // until its host opens the invite; from then on each change is applied here at
 // once, queued, and sent. The queue survives reloads and lost connections.
-import { applyOp } from './ops.js';
+import { applyOp, closingBill } from './ops.js';
 import { makeId } from './domain.js';
 
 export const isShared = l => l?.sync?.v > 0;
 
-export function createSync({ secret, me, get, put, onUpdate, onProblem }) {
+export function createSync({ secret, me, get, put, onUpdate, onProblem, onClosed }) {
   const busy = new Map();
   const failing = new Set();
 
@@ -16,7 +16,7 @@ export function createSync({ secret, me, get, put, onUpdate, onProblem }) {
       res = await fetch('/api/groups', { method: 'POST', headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
       data = await res.json();
     } catch { throw Object.assign(new Error('Chưa kết nối được. Kiểm tra mạng rồi thử lại.'), { code: res ? 'storage' : 'offline' }); }
-    if (!res.ok) throw Object.assign(new Error(data.error || 'Máy chủ đang gặp lỗi. Hãy thử lại sau.'), { code: data.code });
+    if (!res.ok) throw Object.assign(new Error(data.error || 'Máy chủ đang gặp lỗi. Hãy thử lại sau.'), { code: data.code, bill: data.bill });
     return data;
   }
 
@@ -54,7 +54,8 @@ export function createSync({ secret, me, get, put, onUpdate, onProblem }) {
     } catch (err) {
       const now = get(id);
       if (!now) return;
-      if (err.code === 'out') { const next = { ...now, sync: { ...now.sync, ops: [], lost: true } }; put(next); onUpdate(now, next); }
+      if (err.code === 'closed') onClosed(id, err.bill);
+      else if (err.code === 'out') { const next = { ...now, sync: { ...now.sync, ops: [], lost: true } }; put(next); onUpdate(now, next); }
       else if (err.code === 'gone') { const { sync: _, ...next } = now; put(next); onUpdate(now, next); onProblem('Nhóm chung không còn trên mạng. Bản trên máy này vẫn giữ nguyên.'); }
       else if (!failing.has(id)) { failing.add(id); onUpdate(now, now); }
     }
@@ -80,8 +81,22 @@ export function createSync({ secret, me, get, put, onUpdate, onProblem }) {
     return next;
   }
 
+  // Returns the bill. The caller removes the group from this browser.
+  async function finish(id) {
+    if (!isShared(get(id))) return closingBill(get(id), new Date().toISOString());
+    try {
+      if (get(id).sync.ops.length) await sync(id);
+      if (get(id).sync.ops.length) throw new Error('Chưa kết nối được. Kiểm tra mạng rồi thử lại.');
+      return (await call({ action: 'finish', id, v: get(id).sync.v })).bill;
+    } catch (err) {
+      if (err.code === 'closed') return err.bill; // an earlier try went through but its reply was lost
+      if (err.code === 'changed') await sync(id);
+      throw err;
+    }
+  }
+
   return {
-    change, sync, share, adopt,
+    change, sync, finish, share, adopt,
     isFailing: id => failing.has(id),
     open: target => call({ action: 'open', ...target }),
     join: (target, who) => call({ action: 'join', ...target, ...who, newId: makeId() }),

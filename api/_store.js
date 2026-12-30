@@ -21,7 +21,8 @@ export function redisStore({ url, token }) {
     get: key => run('GET', PREFIX + key),
     set: (key, value) => run('SET', PREFIX + key, value, 'EX', TTL),
     add: async (key, value) => await run('SET', PREFIX + key, value, 'EX', TTL, 'NX') === 'OK',
-    swap: async (key, version, value) => await run('EVAL', SWAP, 1, PREFIX + key, String(version), value, TTL) === 1,
+    swap: async (key, version, value, ttl = TTL) => await run('EVAL', SWAP, 1, PREFIX + key, String(version), value, ttl) === 1,
+    drop: (...keys) => run('DEL', ...keys.map(k => PREFIX + k)),
     hit: async (key, seconds) => { const k = PREFIX + key, n = await run('INCR', k); if (n === 1) await run('EXPIRE', k, seconds); return n; },
   };
 }
@@ -33,6 +34,7 @@ export function memoryStore() {
     set: async (key, value) => { map.set(key, value); },
     add: async (key, value) => !map.has(key) && Boolean(map.set(key, value)),
     swap: async (key, version, value) => parseInt(map.get(key), 10) === version && Boolean(map.set(key, value)),
+    drop: async (...keys) => { keys.forEach(k => map.delete(k)); },
     hit: async (key, seconds) => { const now = Date.now(), h = hits.get(key); if (!h || h.until < now) { hits.set(key, { n: 1, until: now + seconds * 1000 }); return 1; } return ++h.n; },
   };
 }

@@ -79,3 +79,28 @@ test('missing storage says so instead of losing data', async () => {
   assert.equal(res.statusCode, 503);
   assert.equal(res.data.code, 'storage');
 });
+
+test('finishing deletes the group and leaves members only the bill', async () => {
+  const store = memoryStore(), call = world(store), A = makeId(24), B = makeId(24), C = makeId(24), l = group(A);
+  await call(A, { action: 'create', lobby: l });
+  await call(B, { action: 'join', token: l.inviteToken, memberId: l.members[1].id, newId: makeId() });
+  const { v } = await call(A, { action: 'sync', id: l.id, ops: [op('saveExpense', { expense: expense(l) })] });
+  assert.equal((await call(B, { action: 'finish', id: l.id, v })).status, 403);
+  assert.equal((await call(A, { action: 'finish', id: l.id, v: v - 1 })).code, 'changed');
+  const { bill } = await call(A, { action: 'finish', id: l.id, v });
+  assert.equal(bill.e.length, 1);
+  assert.equal((await store.get(`g:${l.id}`)).includes('inviteToken'), false);
+  const later = await call(B, { action: 'sync', id: l.id, v, ops: [op('saveExpense', { expense: expense(l, 1) })] });
+  assert.equal(later.code, 'closed'); assert.deepEqual(later.bill, bill);
+  assert.equal((await call(C, { action: 'sync', id: l.id })).code, 'gone');
+  assert.equal((await call(C, { action: 'open', token: l.inviteToken })).code, 'gone');
+});
+
+test('the server checks items against the shares', async () => {
+  const call = world(), A = makeId(24), l = group(A), [a, b] = l.members.map(m => m.id);
+  await call(A, { action: 'create', lobby: l });
+  const base = { ...expense(l), amount: 100, participantIds: [a, b], extras: [{ name: 'Bia', amount: 40, ids: [a] }] };
+  const good = await call(A, { action: 'sync', id: l.id, ops: [op('saveExpense', { expense: { ...base, shares: { [a]: 70, [b]: 30 } } })] });
+  assert.deepEqual(good.errors, []); assert.equal(good.lobby.expenses[0].extras[0].name, 'Bia');
+  assert.equal((await call(A, { action: 'sync', id: l.id, ops: [op('saveExpense', { expense: { ...base, id: makeId(), shares: { [a]: 50, [b]: 50 } } })] })).errors.length, 1);
+});

@@ -1,7 +1,7 @@
 // Every change to a group is one small operation. The browser applies it at
 // once and the server applies it again with the same rules, so permissions hold
 // and two people adding expenses together never overwrite each other.
-import { transitionLobby, settleBalances, calculateBalances, LOBBY_STATES } from './domain.js';
+import { transitionLobby, settleBalances, calculateBalances, splitWithExtras, LOBBY_STATES } from './domain.js';
 import { makeBill, readBill } from './bill.js';
 
 const HEX = /^[a-f0-9]{16,64}$/, CODE = /^[A-HJ-NP-Z2-9]{6}$/;
@@ -22,7 +22,19 @@ function cleanExpense(l, e, createdBy) {
   need(ids.length, 'Chọn ít nhất một người để chia.');
   const shares = Object.fromEntries(ids.map(x => [x, e.shares?.[x]]));
   need(Object.values(shares).every(n => Number.isSafeInteger(n) && n >= 0) && Object.values(shares).reduce((a, n) => a + n, 0) === e.amount, 'Các phần chia không khớp tổng tiền.');
-  return { id: id(e.id), amount: e.amount, description: text(e.description, 100, 'Nhập nội dung khoản chi.'), payerId: e.payerId, participantIds: ids, shares, custom: Boolean(e.custom), createdBy, createdAt: time(e.createdAt), updatedAt: time(e.updatedAt) };
+  const extras = (Array.isArray(e.extras) ? e.extras : []).map(x => {
+    need(Number.isSafeInteger(x?.amount) && x.amount > 0 && Array.isArray(x.ids) && x.ids.length, 'Món riêng cần có số tiền và người dùng.');
+    return { name: text(x.name, 40, 'Nhập tên món riêng.'), amount: x.amount, ids: [...new Set(x.ids)] };
+  });
+  need(extras.length <= 8, 'Mỗi khoản có tối đa 8 món riêng.');
+  if (extras.length) { const parts = splitWithExtras(e.amount, ids, extras); need(ids.every(x => parts[x] === shares[x]), 'Các phần chia không khớp món riêng.'); }
+  return { id: id(e.id), amount: e.amount, description: text(e.description, 100, 'Nhập nội dung khoản chi.'), payerId: e.payerId, participantIds: ids, shares, custom: Boolean(e.custom), ...(extras.length ? { extras } : {}), createdBy, createdAt: time(e.createdAt), updatedAt: time(e.updatedAt) };
+}
+
+/** The receipt that outlives a group once everyone has paid. */
+export function closingBill(l, at) {
+  need(['active', 'locked', 'settling', 'settled'].includes(l.status) && l.expenses.length, 'Nhóm này chưa có gì để kết thúc.');
+  return makeBill({ name: l.name, currency: l.currency || 'VND', members: active(l), expenses: [...l.expenses].sort((a, b) => a.createdAt.localeCompare(b.createdAt)), moves: settleBalances(calculateBalances(l.members, l.expenses)), settledAt: (l.status === 'settled' && l.settledAt) || at });
 }
 
 /** Rebuilds an uploaded group from known fields only. */
@@ -86,7 +98,7 @@ const hostOps = {
     need(l.status === 'settled', 'Quyết toán nhóm trước khi lưu hóa đơn.');
     const settledAt = l.settledAt || l.updatedAt, bills = l.bills || [];
     if (bills.some(b => b.t === settledAt)) return l;
-    const bill = makeBill({ name: l.name, currency: l.currency, members: active(l), expenses: [...l.expenses].sort((a, b) => a.createdAt.localeCompare(b.createdAt)), moves: settleBalances(calculateBalances(l.members, l.expenses)), settledAt });
+    const bill = closingBill(l, settledAt);
     return { ...l, settledAt, bills: [...bills, bill].slice(-20) };
   },
 };

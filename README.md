@@ -38,7 +38,9 @@ The invite link is the key to a group: anyone with it can join, unless the host 
 - Settlement finds the true minimum number of transfers by splitting balances into the most zero-sum groups (subset dynamic programming). It is capped at 16 non-zero balances, which settles in milliseconds; larger cases show an actionable limit.
 - Removing members with financial references is blocked. A non-financial member can be retired without deleting historical records.
 - QR creation is performed locally in the browser; the invite token is not sent to a third party.
-- After settling, a host can save a bill: a frozen copy kept with the group, exportable as a PNG or as a link. The link holds the bill (names and amounts) in its URL fragment, so it opens on any device that can reach the site. It is not encrypted or signed: anyone with the link can read it.
+- "Đã chuyển đủ" ends a group: it is deleted from the database and from every member's device, and each device keeps one bill. The server holds only that bill, for 30 days, so members who open the app later still receive it; a device that stays away longer keeps its old copy of the group.
+- A bill can be exported as a PNG or as a link that holds the whole bill (names and amounts) in its URL fragment. It is not encrypted or signed: anyone with the link can read it.
+- "Món riêng" handles one total where some items were only for some people, such as beer: each item is split among the people who had it and the rest among everyone. If the item's price is unknown, 20–50% of the total can be used as an estimate.
 - No payment is initiated or processed by nodi.
 
 ## Security notes

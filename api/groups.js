@@ -2,10 +2,10 @@
 // its hash is stored or shown to other members.
 import { createHash } from 'node:crypto';
 import { getStore } from './_store.js';
-import { applyOp, cleanLobby, joinLobby, memberOf } from '../ops.js';
+import { applyOp, cleanLobby, closingBill, joinLobby, memberOf } from '../ops.js';
 import { shortCode } from '../domain.js';
 
-const MAX_BODY = 600_000, MAX_OPS = 100;
+const MAX_BODY = 600_000, MAX_OPS = 100, BILL_TTL = 30 * 86400;
 class HttpError extends Error { constructor(status, message, code) { super(message); this.status = status; this.code = code; } }
 const sha = v => createHash('sha256').update(String(v)).digest('hex');
 const pack = (v, data) => `${v}|${JSON.stringify(data)}`;
@@ -21,20 +21,24 @@ async function readBody(req) {
 }
 
 const gone = () => new HttpError(404, 'Không tìm thấy nhóm. Mã sai, đã đổi, hoặc nhóm không dùng quá lâu.', 'gone');
-async function load(store, id) {
+// A finished group leaves only its bill, and only for the people who were in it.
+async function load(store, id, user) {
   const raw = typeof id === 'string' && /^[a-f0-9]{16,64}$/.test(id) ? await store.get(`g:${id}`) : null;
   if (!raw) throw gone();
-  return unpack(raw);
+  const group = unpack(raw);
+  if (!group.closed) return group;
+  if (!group.closed.users.includes(user)) throw gone();
+  throw Object.assign(new HttpError(410, 'Nhóm đã chuyển đủ tiền và đã được xóa.', 'closed'), { bill: group.closed.bill });
 }
 // Indexes may outlive a changed link, so the group itself has the last word.
-async function find(store, { token, code }) {
+async function find(store, { token, code }, user) {
   const byToken = typeof token === 'string' && token.length <= 64, clean = String(code || '').trim().toUpperCase();
   const id = byToken ? await store.get(`i:${sha(token)}`) : /^[A-Z2-9]{6}$/.test(clean) ? await store.get(`c:${clean}`) : null;
-  const group = await load(store, id);
+  const group = await load(store, id, user);
   if (byToken ? group.lobby.inviteToken !== token : group.lobby.code !== clean) throw gone();
   return { group, byToken };
 }
-async function change(store, first, edit) {
+async function change(store, first, user, edit) {
   let group = first;
   for (let i = 0; i < 8; i++) {
     const next = edit(group);
@@ -42,7 +46,7 @@ async function change(store, first, edit) {
     const value = pack(group.v + 1, next);
     if (value.length > MAX_BODY) throw new HttpError(413, 'Nhóm đã quá lớn. Hãy tạo nhóm mới cho các khoản tiếp theo.');
     if (await store.swap(`g:${group.lobby.id}`, group.v, value)) return { v: group.v + 1, ...next };
-    group = await load(store, group.lobby.id);
+    group = await load(store, group.lobby.id, user);
   }
   throw new HttpError(409, 'Nhiều người đang sửa cùng lúc. Hãy thử lại.');
 }
@@ -58,7 +62,7 @@ const actions = {
       clean.code = shortCode();
     }
     if (!await store.add(`g:${clean.id}`, pack(1, { lobby: clean, seen: [] }))) {
-      const group = await load(store, clean.id);
+      const group = await load(store, clean.id, user);
       if (!memberOf(group.lobby, user)) throw new HttpError(403, 'Bạn không còn trong nhóm này.', 'out');
       return { v: group.v, lobby: group.lobby };
     }
@@ -68,10 +72,10 @@ const actions = {
 
   async sync({ id, v, ops = [] }, user, store) {
     if (!Array.isArray(ops) || ops.length > MAX_OPS) throw new HttpError(400, 'Thao tác không hợp lệ.');
-    const first = await load(store, id);
+    const first = await load(store, id, user);
     if (!memberOf(first.lobby, user)) throw new HttpError(403, 'Bạn không còn trong nhóm này.', 'out');
     let errors = [];
-    const group = ops.length ? await change(store, first, current => {
+    const group = ops.length ? await change(store, first, user, current => {
       let { lobby } = current; const seen = [...current.seen]; errors = [];
       for (const op of ops) {
         if (typeof op?.id !== 'string' || op.id.length > 64 || seen.includes(op.id)) continue; // a retry after a lost reply
@@ -83,18 +87,30 @@ const actions = {
     return group.v === v && !ops.length ? { v } : { v: group.v, lobby: group.lobby, errors };
   },
 
+  // Everyone has paid: keep the bill for a month so each device can collect it, delete the rest.
+  async finish({ id, v }, user, store) {
+    const group = await load(store, id, user), { lobby } = group;
+    if (lobby.hostId !== user) throw new HttpError(403, 'Chỉ chủ nhóm làm được việc này.');
+    let bill;
+    try { bill = closingBill(lobby, new Date().toISOString()); } catch (err) { refuse(err); }
+    const closed = { bill, users: lobby.members.filter(m => m.userId && !m.inactive).map(m => m.userId) };
+    if (group.v !== v || !await store.swap(`g:${id}`, v, pack(v + 1, { closed }), BILL_TTL)) throw new HttpError(409, 'Nhóm vừa có thay đổi. Xem lại danh sách chuyển tiền rồi bấm lại.', 'changed');
+    await store.drop(`i:${sha(lobby.inviteToken)}`, `c:${lobby.code}`);
+    return { bill };
+  },
+
   // What a guest sees before they are in: enough to recognise the group and themselves.
   async open(body, user, store) {
-    const { group: { v, lobby }, byToken } = await find(store, body);
+    const { group: { v, lobby }, byToken } = await find(store, body, user);
     if (memberOf(lobby, user)) return { v, lobby };
     const people = lobby.members.filter(m => !m.inactive);
     return { preview: { name: lobby.name, count: people.length, host: people.find(m => m.id === lobby.hostMemberId)?.name || '', approve: !byToken || lobby.requireApproval, pending: lobby.pendingClaims.some(c => c.userId === user), free: byToken ? people.filter(m => m.isGhost && !m.userId).map(m => ({ id: m.id, name: m.name })) : [] } };
   },
 
   async join(body, user, store) {
-    const { group, byToken } = await find(store, body);
+    const { group, byToken } = await find(store, body, user);
     let pending = false;
-    const next = await change(store, group, current => {
+    const next = await change(store, group, user, current => {
       let result;
       try { result = joinLobby(current.lobby, { user, memberId: byToken ? body.memberId : null, newId: body.newId, name: body.name, at: new Date().toISOString(), approve: !byToken }); } catch (err) { refuse(err); }
       pending = result.pending;
@@ -117,7 +133,7 @@ export function createHandler(storeFactory = getStore) {
       let body;
       try { body = await readBody(req); } catch (err) { throw err instanceof HttpError ? err : new HttpError(400, 'Dữ liệu không hợp lệ.'); }
       if (!Object.hasOwn(actions, body?.action)) throw new HttpError(400, 'Thao tác không hợp lệ.');
-      if (body.action !== 'sync') {
+      if (!['sync', 'finish'].includes(body.action)) {
         // Guessing codes or filling storage is what the limits are for.
         const ip = String(req.headers['x-real-ip'] || req.headers['x-forwarded-for'] || 'local').split(',')[0].trim();
         if (await store.hit(`r:${body.action}:${sha(ip).slice(0, 24)}`, 60) > (body.action === 'create' ? 20 : 120)) throw new HttpError(429, 'Bạn thử quá nhanh. Chờ một phút rồi thử lại.');
@@ -128,7 +144,7 @@ export function createHandler(storeFactory = getStore) {
       return send(200, { ...result, base });
     } catch (err) {
       if (!(err instanceof HttpError)) console.error(err);
-      return send(err.status || 500, { error: err instanceof HttpError ? err.message : 'Máy chủ đang gặp lỗi. Hãy thử lại sau.', code: err.code });
+      return send(err.status || 500, { error: err instanceof HttpError ? err.message : 'Máy chủ đang gặp lỗi. Hãy thử lại sau.', code: err.code, bill: err.bill });
     }
   };
 }

@@ -16,6 +16,19 @@ export function splitAmount(amount, participantIds) {
   return Object.fromEntries(ids.map((id, i) => [id, base + (i < remainder ? 1 : 0)]));
 }
 
+/** Splits a total where some items were only for some people: each item among its
+ * own people, everything else among everyone. extras: [{ amount, ids }] */
+export function splitWithExtras(amount, participantIds, extras) {
+  const shared = amount - extras.reduce((n, x) => n + x.amount, 0);
+  if (shared < 0) throw new Error('Món riêng đang nhiều hơn tổng tiền.');
+  const shares = splitAmount(shared, participantIds);
+  for (const x of extras) for (const [id, part] of Object.entries(splitAmount(x.amount, x.ids))) {
+    if (!Object.hasOwn(shares, id)) throw new Error('Người dùng món riêng phải có trong phần chia.');
+    shares[id] += part;
+  }
+  return shares;
+}
+
 export function calculateBalances(members, expenses) {
   const active = members.filter(m => !m.inactive);
   const balances = Object.fromEntries(active.map(m => [m.id, 0]));

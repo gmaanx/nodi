@@ -65,3 +65,11 @@ test('large groups settle exactly and quickly', () => {
   for(const m of moves){assert.ok(m.amount>0);balances[m.from]+=m.amount;balances[m.to]-=m.amount;}
   assert.ok(Object.values(balances).every(n=>n===0));
 });
+
+test('one person who skipped the beer pays only for the shared part', async () => {
+  const { splitWithExtras } = await import('./domain.js');
+  assert.deepEqual(splitWithExtras(500000, ['a', 'b', 'c', 'd'], [{ amount: 180000, ids: ['a', 'b', 'c'] }]), { a: 140000, b: 140000, c: 140000, d: 80000 });
+  const odd = splitWithExtras(100001, ['a', 'b', 'c'], [{ amount: 10001, ids: ['a', 'b'] }]);
+  assert.equal(Object.values(odd).reduce((x, y) => x + y, 0), 100001);
+  assert.throws(() => splitWithExtras(10, ['a'], [{ amount: 20, ids: ['a'] }]));
+});
