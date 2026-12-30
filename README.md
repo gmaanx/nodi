@@ -13,6 +13,10 @@ npm start
 
 Open `http://127.0.0.1:4173`. `npm start` builds the local QR dependency bundle and starts the server. Run checks with `npm test` and `npm run check`.
 
+## Deploy to Vercel
+
+Import the repository; `vercel.json` sets everything. It builds the static site into `dist/` (`npm run build`) and serves it without functions. `dev-server.mjs` is for local preview only. Add new browser files to the list in `build-static.mjs`.
+
 ## Current deployment boundary
 
 This implementation stores lobby data and its anonymous guest identifier in the browser's local storage. It supports one-device operation and same-origin tab refreshes only. It does **not** provide cross-device room discovery, server-side access control, real multi-user realtime, durable cloud backups, or server-side rate limits. Invitation URLs and room codes are generated locally, so they must not be treated as secure server-authorized invitations. Do not deploy this build as a shared public service or use it for sensitive financial records.
