@@ -67,4 +67,4 @@ Every page is a history entry and the browser's Back closes an open sheet first.
 
 ## Voice
 
-Plain Vietnamese, sentence case, no exclamation marks. Name the thing people see: `khoản chi`, `số dư`, `quyết toán`, `thêm bằng tên` (never "hồ sơ giữ chỗ"). Errors say what is wrong and how to fix it. Do not make `nodi` the subject of a sentence ("nodi tính…"); say what the person does or sees. Never imply that groups sync between devices while they are stored in one browser. Spelling: `khóa`, `xóa`, `tùy`.
+Plain Vietnamese, sentence case, no exclamation marks. Name the thing people see: `khoản chi`, `số dư`, `quyết toán`, `thêm bằng tên` (never "hồ sơ giữ chỗ"). Errors say what is wrong and how to fix it. Do not make `nodi` the subject of a sentence ("nodi tính…"); say what the person does or sees. A group is shared only after its host opens the invite; before that, say it is in this browser. Joining takes one tap on your own name. Changes from other people never redraw an open sheet or a field being typed in. Spelling: `khóa`, `xóa`, `tùy`.

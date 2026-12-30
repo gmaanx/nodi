@@ -105,7 +105,7 @@ button.lobby-row,button.expense-row { border:0; background:transparent; border-r
 .empty { padding:24px 0; border-top:1px solid var(--color-border); color:var(--color-secondary); }
 .empty p { max-width:48ch; } .empty .button { margin-top:16px; color:var(--color-text); }
 .callout { padding:16px; margin-top:24px; background:var(--color-muted); border-radius:12px; font-size:14px; line-height:20px; color:var(--color-secondary); }
-.callout.row { display:flex; align-items:center; justify-content:space-between; gap:16px; margin:0; }
+.callout.notice { margin:0; } .callout.row { display:flex; align-items:center; justify-content:space-between; gap:16px; margin:0; }
 .fresh { animation:land 1.4s var(--ease); }
 @keyframes land { from { background-color:color-mix(in srgb,var(--p-accent) 70%,transparent); box-shadow:0 0 0 8px color-mix(in srgb,var(--p-accent) 70%,transparent); clip-path:inset(0 -8px); } to { background-color:transparent; box-shadow:0 0 0 8px transparent; clip-path:inset(0 -8px); } }
 
@@ -192,6 +192,7 @@ fieldset { border:0; min-width:0; }
 .person input:checked + .avatar i { opacity:1; transform:none; }
 .person input:checked ~ .person-name { color:var(--color-text); font-weight:600; }
 .person input:focus-visible ~ .person-name { text-decoration:underline; } .person input:focus-visible + .avatar { outline:2px solid var(--color-focus); outline-offset:2px; }
+button.person { border:0; background:transparent; font-weight:400; } button.person:focus-visible { outline:2px solid var(--color-focus); outline-offset:-2px; }
 .modes { display:grid; grid-template-columns:1fr 1fr; } .modes label { position:relative; } .modes input { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; cursor:pointer; }
 .modes label > span { display:flex; align-items:center; justify-content:center; gap:8px; min-height:44px; margin:0; border-radius:8px; font-size:14px; transition:background-color var(--fast) var(--ease),color var(--fast) var(--ease); }
 .modes input:checked + span { background:var(--color-selected); color:var(--color-text); font-weight:600; box-shadow:0 1px 2px rgb(0 0 0 / .1); } .modes input:focus-visible + span { outline:2px solid var(--color-focus); outline-offset:2px; }
@@ -223,7 +224,7 @@ fieldset { border:0; min-width:0; }
 @keyframes fade-in { from { opacity:0; } } @keyframes fade-out { to { opacity:0; } }
 .sheet-actions { display:flex; flex-wrap:wrap; gap:12px; margin-top:20px; } .sheet-actions .button { flex:1 1 auto; }
 .menu-list { display:grid; margin:0 -8px; } .menu { justify-content:flex-start; padding:0 8px; font-weight:400; } .menu:not(:has(.icon)) { padding-left:34px; }
-.qr-wrap { display:grid; justify-items:center; gap:12px; } .qr-wrap img { display:block; background:#fff; border-radius:12px; } .qr-wrap .code { font-size:18px; }
+.qr-wrap { display:grid; justify-items:center; gap:12px; } .qr-wrap img { display:block; background:#fff; border-radius:12px; } .qr-wait { width:220px; height:220px; border-radius:12px; background:var(--color-muted); } .qr-wrap .code { font-size:18px; }
 
 /* Notices: liquid glass, see toast.js. The tint keeps text readable on anything. */
 .defs { position:absolute; }

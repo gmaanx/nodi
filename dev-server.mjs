@@ -1,11 +1,14 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import groups from './api/groups.js';
 import { extname, resolve, sep } from 'node:path';
 
 const root = resolve(process.cwd());
 const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json; charset=utf-8' };
 const server = createServer(async (req, res) => {
   const pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+  // Groups live in memory here and disappear when the server stops.
+  if (pathname === '/api/groups') return groups(req, res);
   const wanted = pathname === '/' ? 'index.html' : pathname.slice(1);
   const file = resolve(root, wanted);
   if (file !== root && !file.startsWith(root + sep)) { res.writeHead(403).end('Forbidden'); return; }

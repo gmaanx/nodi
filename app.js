@@ -1,6 +1,8 @@
-import { calculateBalances, settleBalances, pairwiseDebts, splitAmount, canTransition, makeId, shortCode, formatMoney, makeMember, transitionLobby } from './domain.js';
+import { calculateBalances, settleBalances, pairwiseDebts, splitAmount, canTransition, makeId, shortCode, formatMoney, makeMember } from './domain.js';
+import { canEditExpense } from './ops.js';
+import { createSync, isShared } from './sync.js';
 import { debtWeb, setWebView, shortName } from './web.js';
-import { makeBill, billTotal, encodeBill, decodeBill, drawBill } from './bill.js';
+import { billTotal, encodeBill, decodeBill, drawBill } from './bill.js';
 import { inkButtons } from './ink.js';
 import { toast, dismiss } from './toast.js';
 import QRCode from './vendor/qrcode.js';
@@ -9,11 +11,20 @@ const app = document.querySelector('#app');
 const storeKey = 'nodi.state.v1';
 const identityKey = 'nodi.guest.v1';
 const themeKey = 'nodi.theme';
+const nameKey = 'nodi.name';
 const guestId = localStorage.getItem(identityKey) || makeId(24);
 localStorage.setItem(identityKey, guestId);
 
-const loadLobbies = () => { try { const value = JSON.parse(localStorage.getItem(storeKey) || '{}'); return Array.isArray(value.lobbies) ? value.lobbies : []; } catch { return []; } };
-const state = { lobbies: loadLobbies(), page: 'home', activeId: null, modal: null, editId: null, bill: null };
+// The stored identity is a secret that proves who this browser is. Groups only
+// ever carry its hash, so members cannot act as each other.
+const me = crypto.subtle ? [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(guestId)))].map(n => n.toString(16).padStart(2, '0')).join('') : guestId;
+const loadLobbies = () => {
+  try {
+    const { lobbies } = JSON.parse(localStorage.getItem(storeKey) || '{}'), own = v => v === guestId ? me : v;
+    return Array.isArray(lobbies) ? lobbies.map(l => ({ ...l, hostId: own(l.hostId), members: l.members.map(m => ({ ...m, userId: own(m.userId) })), pendingClaims: l.pendingClaims || [] })) : [];
+  } catch { return []; }
+};
+const state = { lobbies: loadLobbies(), page: 'home', activeId: null, modal: null, editId: null, bill: null, join: null, share: null };
 const inviteParam = () => new URLSearchParams(location.search).get('invite');
 
 /* ---------- Helpers ---------- */
@@ -44,19 +55,22 @@ const now = () => new Date().toISOString();
 
 const lobby = () => state.lobbies.find(l => l.id === state.activeId) || null;
 const persist = () => localStorage.setItem(storeKey, JSON.stringify({ lobbies: state.lobbies }));
-const updateLobby = (id, updater) => { state.lobbies = state.lobbies.map(l => l.id === id ? updater(l) : l); persist(); };
-const patchLobby = (id, patch) => updateLobby(id, l => ({ ...l, ...(typeof patch === 'function' ? patch(l) : patch), updatedAt: now() }));
-const isHost = l => l?.hostId === guestId;
+const getLobby = id => state.lobbies.find(l => l.id === id) || null;
+const putLobby = next => { state.lobbies = getLobby(next.id) ? state.lobbies.map(l => l.id === next.id ? next : l) : [...state.lobbies, next]; persist(); };
+const shared = createSync({ secret: guestId, me, get: getLobby, put: putLobby, onUpdate: remoteUpdate, onProblem: message => toast(message, { kind: 'warn' }) });
+const isHost = l => l?.hostId === me && !l.sync?.lost;
 const activeMembers = l => l.members.filter(m => !m.inactive);
-const myMember = l => activeMembers(l).find(m => m.userId === guestId) || null;
+const myMember = l => activeMembers(l).find(m => m.userId === me) || null;
 const total = l => l.expenses.reduce((n, e) => n + e.amount, 0);
 const money = (n, l = lobby()) => formatMoney(n, l?.currency || 'VND');
 const memberName = (l, id) => l.members.find(m => m.id === id)?.name || 'Người đã rời nhóm';
-const canEdit = (l, e) => l.status === 'active' && (isHost(l) || e.payerId === myMember(l)?.id);
+const isOpen = l => l.status === 'active' && !l.sync?.lost;
+const canEdit = (l, e) => isOpen(l) && canEditExpense(l, e, me);
 const byNewest = (a, b) => b.createdAt.localeCompare(a.createdAt);
 const statusLabel = s => ({ active: 'Đang mở', locked: 'Đang khóa', settling: 'Đang quyết toán', settled: 'Đã quyết toán', archived: 'Đã lưu trữ' })[s] || s;
 const dateLabel = iso => new Intl.DateTimeFormat('vi-VN', { day: 'numeric', month: 'short' }).format(new Date(iso));
-const inviteUrl = l => { const url = new URL('/', location.href); url.searchParams.set('invite', l.inviteToken); return url.toString(); };
+const inviteUrl = l => { const url = new URL('/', l.sync?.base || location.href); url.searchParams.set('invite', l.inviteToken); return url.toString(); };
+const isLocal = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 const digits = value => String(value ?? '').replace(/\D/g, '').slice(0, 15);
 const grouped = value => { const d = digits(value); return d ? new Intl.NumberFormat('vi-VN').format(Number(d)) : ''; };
 const tryBalances = l => { try { return { values: calculateBalances(l.members, l.expenses), error: '' }; } catch (err) { return { values: {}, error: err.message }; } };
@@ -86,15 +100,21 @@ function renderHome() {
 }
 
 function renderCreate() {
-  return `<main id="main" tabindex="-1" class="narrow">${backTo('home', 'Trang chủ')}${heading('Tạo nhóm', 'Tạo xong, bạn thêm từng người bằng tên rồi ghi khoản chi đầu tiên.')}<form class="form" data-form="create"><div class="field"><label for="lobby-name">Tên nhóm</label><input class="input" id="lobby-name" name="name" maxlength="60" placeholder="Ví dụ: Ăn tối thứ sáu" value="${escapeHtml(defaultLobbyName())}"></div><div class="field"><label for="host-name">Tên của bạn</label><input class="input" id="host-name" name="host" required maxlength="40" autocomplete="nickname" placeholder="Ví dụ: Minh"></div><label class="check-row"><input type="checkbox" name="approval"><span>Người mới phải chờ bạn duyệt</span></label>${formError}<button class="button primary full" type="submit">Tạo nhóm</button></form></main>`;
+  return `<main id="main" tabindex="-1" class="narrow">${backTo('home', 'Trang chủ')}${heading('Tạo nhóm', 'Tạo xong, bạn thêm từng người bằng tên rồi ghi khoản chi đầu tiên.')}<form class="form" data-form="create"><div class="field"><label for="lobby-name">Tên nhóm</label><input class="input" id="lobby-name" name="name" maxlength="60" placeholder="Ví dụ: Ăn tối thứ sáu" value="${escapeHtml(defaultLobbyName())}"></div><div class="field"><label for="host-name">Tên của bạn</label><input class="input" id="host-name" name="host" required maxlength="40" autocomplete="nickname" value="${escapeHtml(localStorage.getItem(nameKey))}" placeholder="Ví dụ: Minh"></div><label class="check-row"><input type="checkbox" name="approval"><span>Người mới phải chờ bạn duyệt</span></label>${formError}<button class="button primary full" type="submit">Tạo nhóm</button></form></main>`;
 }
 
 function renderJoin() {
-  const token = inviteParam(), target = token ? state.lobbies.find(l => l.inviteToken === token) : null;
-  const ghosts = target ? activeMembers(target).filter(m => m.isGhost) : [];
-  const codeField = target ? '' : `<div class="field"><label for="join-code">Mã nhóm</label><input class="input code" id="join-code" name="code" required maxlength="12" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="ABC234"></div>`;
-  const claimField = ghosts.length ? `<div class="field"><label for="claim-member">Bạn đã có tên trong nhóm?</label><select class="input" id="claim-member" name="claimMember"><option value="">Chưa có, thêm tên mới</option>${ghosts.map(m => `<option value="${m.id}">Tôi là ${escapeHtml(m.name)}</option>`).join('')}</select><span class="hint">Nếu chọn tên có sẵn, chủ nhóm cần duyệt trước.</span></div>` : '';
-  return `<main id="main" tabindex="-1" class="narrow">${backTo('home', 'Trang chủ')}${heading(target ? `Vào ${escapeHtml(target.name)}` : 'Vào nhóm bằng mã', target ? '' : 'Mã gồm 6 ký tự, chủ nhóm xem được trong mục Mời.')}<form class="form" data-form="join">${codeField}<div class="field"><label for="join-name">Tên của bạn</label><input class="input" id="join-name" name="name" required maxlength="40" autocomplete="nickname" placeholder="Ví dụ: Minh"></div>${claimField}${formError}<button class="button primary full" type="submit">${target?.requireApproval ? 'Gửi yêu cầu vào nhóm' : 'Vào nhóm'}</button></form><p class="callout">Hiện nhóm chỉ được lưu trong trình duyệt đã tạo ra nó, nên mã chỉ dùng được trên cùng trình duyệt đó.</p></main>`;
+  const j = state.join || {}, page = (title, text, body) => `<main id="main" tabindex="-1" class="narrow join">${backTo('home', 'Trang chủ')}${heading(title, text)}${body}</main>`;
+  if (j.loading) return page('Đang mở nhóm…', '', '<p class="hint" role="status">Chờ một chút.</p>');
+  if (j.error) return page('Chưa vào được nhóm', escapeHtml(j.error), `<div class="actions">${button('Thử lại', 'retry-join', 'primary')}${button('Nhập mã nhóm', 'enter-code', 'secondary')}</div>`);
+  if (!j.preview) return page('Vào nhóm bằng mã', 'Mã gồm 6 ký tự, chủ nhóm xem được trong mục Mời.', `<form class="form" data-form="code"><div class="field"><label for="join-code">Mã nhóm</label><input class="input code" id="join-code" name="code" required maxlength="12" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="ABC234"></div>${formError}<button class="button primary full" type="submit">Tìm nhóm</button></form>`);
+  const { name, count, host, approve, pending, free } = j.preview, title = `Vào ${escapeHtml(name)}`;
+  if (pending) return page(title, '', `<p class="callout" role="status">Đã gửi yêu cầu. Khi ${escapeHtml(host || 'chủ nhóm')} duyệt, nhóm sẽ tự mở ở đây.</p>`);
+  const known = localStorage.getItem(nameKey) || '';
+  return page(title, `${count} người, ${escapeHtml(host)} là chủ nhóm.${approve ? ' Chủ nhóm sẽ duyệt trước khi bạn vào.' : ''}`, `<form class="form" data-form="join">
+    ${free.length ? `<fieldset><legend>Chạm vào tên của bạn</legend><div class="people-grid">${free.map(m => `<button type="button" class="person" data-action="join-as" data-id="${m.id}" aria-label="Tôi là ${escapeHtml(m.name)}"><span class="avatar" aria-hidden="true">${initial(shortName(m.name))}</span><span class="person-name">${escapeHtml(shortName(m.name))}</span></button>`).join('')}</div></fieldset>` : ''}
+    <div class="field"><label for="join-name">${free.length ? 'Không thấy tên mình? Nhập tên mới' : 'Tên của bạn'}</label><input class="input" id="join-name" name="name" required maxlength="40" autocomplete="nickname" enterkeyhint="go" value="${escapeHtml(known)}" placeholder="Ví dụ: Minh"></div>${formError}
+    <button class="button ${free.length ? 'secondary' : 'primary'} full" type="submit">${approve ? 'Gửi yêu cầu' : 'Vào nhóm'}</button></form>`);
 }
 
 function expenseRow(l, e, meta) {
@@ -113,18 +133,20 @@ function balanceList(l, values) {
 
 function renderLobby(l) {
   const { values, error } = tryBalances(l), people = activeMembers(l), mine = myMember(l), net = values[mine?.id] || 0;
-  const expenses = [...l.expenses].sort(byNewest), shown = expenses.slice(0, 8), open = l.status === 'active';
+  const expenses = [...l.expenses].sort(byNewest), shown = expenses.slice(0, 8), open = isOpen(l);
   const alone = people.length < 2;
   const empty = alone
     ? `<div class="empty"><p>Nhóm mới có mình bạn. Thêm tên những người đi cùng để chia khoản chi cho họ.</p>${isHost(l) && open ? button('Thêm người', 'members', 'secondary', 'people') : ''}</div>`
     : '<div class="empty"><p>Chưa có khoản chi. Ghi khoản đầu tiên để thấy số dư từng người.</p></div>';
-  const closed = open ? '' : `<div class="callout row"><span>${l.status === 'archived' ? 'Nhóm đã lưu trữ, chỉ còn để xem.' : `Nhóm ${statusLabel(l.status).toLocaleLowerCase('vi')}. Mở lại nếu cần ghi hoặc sửa khoản chi.`}</span>${isHost(l) && canTransition(l.status, 'active') ? button('Mở lại', 'toggle-lock', 'secondary') : ''}</div>`;
+  const notice = l.sync?.lost ? 'Bạn không còn trong nhóm này. Đây là bản cuối cùng trên máy bạn.' : shared.isFailing(l.id) ? 'Mất kết nối. Thay đổi được giữ trên máy này và sẽ tự gửi khi có mạng.' : '';
+  const waiting = isHost(l) && l.pendingClaims.length;
+  const closed = notice ? `<p class="callout notice" role="status">${notice}</p>` : open ? '' : `<div class="callout row"><span>${l.status === 'archived' ? 'Nhóm đã lưu trữ, chỉ còn để xem.' : `Nhóm ${statusLabel(l.status).toLocaleLowerCase('vi')}. Mở lại nếu cần ghi hoặc sửa khoản chi.`}</span>${isHost(l) && canTransition(l.status, 'active') ? button('Mở lại', 'toggle-lock', 'secondary') : ''}</div>`;
   const bills = l.bills?.length ? `<section class="bills" aria-labelledby="bills-title"><div class="section-head"><h2 id="bills-title">Hóa đơn đã lưu</h2></div><ul class="list">${[...l.bills].reverse().map(b => `<li><button type="button" class="expense-row" data-action="open-bill" data-id="${escapeHtml(b.t)}"><span class="row-main"><span>${billDate(b.t)}</span><span class="meta">${b.e.length} khoản, ${b.m.length} người</span></span><span class="money strong">${money(billTotal(b), l)}</span></button></li>`).join('')}</ul></section>` : '';
   return `<main id="main" tabindex="-1" class="lobby">
     <header class="lobby-head">${backTo('home', 'Các nhóm')}<div class="titleline"><h1 class="group-title">${escapeHtml(l.name)}</h1><button type="button" class="icon-button" data-action="lobby-menu" aria-label="Tùy chọn nhóm">${icon('more')}</button></div><p class="meta">${people.length} người · ${statusLabel(l.status)}</p></header>
     ${error ? `<p class="form-error wide">${escapeHtml(error)} Số dư tạm thời chưa tính được.</p>` : ''}
     <section class="summary" aria-label="Tổng quan"><div><span class="meta">Cả nhóm đã chi</span><strong class="figure money" data-tween="total-${l.id}" data-value="${total(l)}">${money(total(l), l)}</strong></div>${mine ? `<div><span class="meta">${net > 0 ? 'Bạn được nhận' : net < 0 ? 'Bạn cần trả' : 'Số dư của bạn'}</span><strong class="figure small money ${net > 0 ? 'positive' : net < 0 ? 'negative' : ''}" data-tween="net-${l.id}" data-value="${Math.abs(net)}">${money(Math.abs(net), l)}</strong></div>` : ''}</section>
-    ${closed}
+    ${closed}${waiting ? `<div class="callout row"><span>${waiting === 1 ? `${escapeHtml(l.pendingClaims[0].name)} đang chờ bạn duyệt` : `${waiting} người đang chờ bạn duyệt`}</span>${button('Xem', 'members', 'secondary')}</div>` : ''}
     <div class="lobby-bar">${open ? button('Thêm khoản chi', 'expense', 'primary', 'plus') : ''}${button(l.status === 'settled' ? 'Xem các lần chuyển' : 'Quyết toán', 'settle', open ? 'secondary' : 'primary')}</div>
     ${bills}
     <section class="expenses" aria-labelledby="expenses-title"><div class="section-head"><h2 id="expenses-title">Khoản chi</h2>${expenses.length ? `<button type="button" class="text-button" data-action="history">Xem cả ${expenses.length} khoản</button>` : ''}</div>${expenses.length ? `<ul class="list">${shown.map(e => expenseRow(l, e, `${escapeHtml(memberName(l, e.payerId))} trả, chia ${e.participantIds.length} người · ${dateLabel(e.createdAt)}`)).join('')}</ul>` : empty}</section>
@@ -135,13 +157,13 @@ function renderLobby(l) {
 function renderMembers(l) {
   const { values, error } = tryBalances(l), people = activeMembers(l), host = isHost(l);
   const rows = people.map(m => {
-    const n = values[m.id] || 0, tag = m.userId === guestId ? 'Bạn' : m.id === l.hostMemberId ? 'Chủ nhóm' : m.isGhost ? 'Thêm bằng tên' : '';
+    const n = values[m.id] || 0, tag = m.userId === me ? 'Bạn' : m.id === l.hostMemberId ? 'Chủ nhóm' : m.isGhost ? 'Thêm bằng tên' : '';
     const text = n > 0 ? `Được nhận ${money(n, l)}` : n < 0 ? `Cần trả ${money(-n, l)}` : 'Không nợ ai';
     return `<li class="member-row${m.id === freshId ? ' fresh' : ''}"><span class="avatar" aria-hidden="true">${initial(m.name)}</span><span class="row-main"><span class="member-name">${escapeHtml(m.name)}</span><span class="meta">${[tag, error ? '' : text].filter(Boolean).join(' · ')}</span></span>${m.id !== l.hostMemberId && host ? `<button type="button" class="text-button" data-action="remove-member" data-id="${m.id}" aria-label="Xóa ${escapeHtml(m.name)}">Xóa</button>` : ''}</li>`;
   }).join('');
-  const claims = (l.pendingClaims || []).map(c => `<li class="member-row"><span class="row-main"><span class="member-name">${escapeHtml(c.name)}</span><span class="meta">${c.memberId ? `Nhận là ${escapeHtml(memberName(l, c.memberId))} trong nhóm` : 'Muốn vào nhóm'}</span></span>${host ? `<button type="button" class="button secondary" data-action="approve-claim" data-id="${c.id}">Duyệt</button>` : ''}</li>`).join('');
+  const claims = (l.pendingClaims || []).map(c => `<li class="member-row"><span class="row-main"><span class="member-name">${escapeHtml(c.name)}</span><span class="meta">${c.memberId ? `Nhận là ${escapeHtml(memberName(l, c.memberId))} trong nhóm` : 'Muốn vào nhóm'}</span></span>${host ? `<button type="button" class="button secondary" data-action="approve-claim" data-id="${c.id}">Duyệt</button><button type="button" class="text-button" data-action="decline-claim" data-id="${c.id}" aria-label="Từ chối ${escapeHtml(c.name)}">Từ chối</button>` : ''}</li>`).join('');
   const add = host && l.status === 'active'
-    ? `<form class="add-row" data-form="add-member"><div class="field"><label for="new-member">Thêm người bằng tên</label><input class="input" id="new-member" name="name" required maxlength="40" autocomplete="off" placeholder="Ví dụ: Lan"></div><button class="button primary" type="submit">Thêm</button>${formError}</form><p class="hint">Họ không cần cài hay đăng nhập gì. Bạn ghi khoản chi thay họ.</p>`
+    ? `<form class="add-row" data-form="add-member"><div class="field"><label for="new-member">Thêm người bằng tên</label><input class="input" id="new-member" name="name" required maxlength="40" autocomplete="off" placeholder="Ví dụ: Lan"></div><button class="button primary" type="submit">Thêm</button>${formError}</form><p class="hint">Bạn ghi khoản chi thay họ được ngay. Khi họ quét mã mời, họ chỉ cần chạm vào tên mình.</p>`
     : `<p class="callout">${host ? 'Mở lại nhóm để thêm người.' : 'Chỉ chủ nhóm thêm được người.'}</p>`;
   return `<main id="main" tabindex="-1" class="narrow">${backTo('lobby', l.name)}${heading('Thành viên', `${people.length} người trong nhóm`)}${add}${error ? `<p class="form-error">${escapeHtml(error)}</p>` : ''}${claims ? `<h2 class="spaced">Chờ duyệt</h2><ul class="list">${claims}</ul><h2 class="spaced">Trong nhóm</h2>` : ''}<ul class="list ${claims ? '' : 'spaced'}">${rows}</ul>${people.length > 1 && !l.expenses.length && l.status === 'active' ? `<div class="actions">${button('Ghi khoản chi đầu tiên', 'first-expense', 'primary', 'plus')}</div>` : ''}</main>`;
 }
@@ -165,7 +187,6 @@ const billButton = (l, cls) => savedBill(l) ? `<button type="button" class="butt
 
 function renderBill(bill) {
   const m = n => formatMoney(n, bill.c), who = i => escapeHtml(bill.m[i][0]), own = lobby();
-  const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
   const line = (left, right, note = '') => `<li><span>${left}${note ? `<small>${note}</small>` : ''}</span><span class="money">${right}</span></li>`;
   return `<main id="main" tabindex="-1" class="bill-page">${backTo(own ? 'lobby' : 'home', own ? own.name : 'Trang chủ')}
     <article class="bill ${freshBill ? 'printing' : ''}"><header><h1>${escapeHtml(bill.n)}</h1><p>Quyết toán ${billDate(bill.t)}</p></header>
@@ -175,7 +196,7 @@ function renderBill(bill) {
       ${bill.x.length ? `<section><h2>Đã chuyển</h2><ul>${bill.x.map(([from, to, amount]) => line(`<span class="to">${who(from)}${icon('arrow')}<span class="sr-only">chuyển cho</span>${who(to)}</span>`, m(amount))).join('')}</ul></section>` : ''}
     </article>
     <div class="actions">${button('Lưu ảnh', 'bill-image', 'primary', 'download')}${button('Sao chép liên kết', 'bill-link', 'secondary', 'copy')}</div>
-    <p class="hint">${local ? 'Trang đang chạy trên máy này nên liên kết chưa mở được ở máy khác. Hãy gửi ảnh.' : 'Ai có liên kết đều xem được tên và số tiền trong hóa đơn.'}</p></main>`;
+    <p class="hint">${isLocal ? 'Trang đang chạy trên máy này nên liên kết chưa mở được ở máy khác. Hãy gửi ảnh.' : 'Ai có liên kết đều xem được tên và số tiền trong hóa đơn.'}</p></main>`;
 }
 
 function renderHistory(l) {
@@ -194,15 +215,33 @@ function renderSettings() {
   return `<main id="main" tabindex="-1" class="narrow">${backTo('home', 'Trang chủ')}${heading('Cài đặt')}
     ${row('Giao diện', 'Sáng, tối hoặc theo máy', `<div class="segments" role="group" aria-label="Giao diện">${[['system', 'Theo máy'], ['light', 'Sáng'], ['dark', 'Tối']].map(([v, t]) => `<button type="button" data-action="theme" data-theme-value="${v}" aria-pressed="${theme === v}">${t}</button>`).join('')}</div>`)}
     ${row('Sao lưu', 'Tải mọi nhóm về máy dưới dạng tệp JSON', button('Tải bản sao lưu', 'export'))}
-    ${row('Mã trình duyệt', 'Dùng để nhận ra bạn trong nhóm ở trình duyệt này. Không mở được nhóm trên máy khác.', button('Sao chép', 'copy-identity', 'secondary', 'copy'))}
-    ${row('Xóa dữ liệu', 'Xóa mọi nhóm và khoản chi khỏi trình duyệt này', button('Xóa tất cả', 'clear-data', 'danger'))}
-    <p class="callout">Nhóm chỉ nằm trong trình duyệt này. Xóa dữ liệu trình duyệt cũng xóa luôn nhóm, nên hãy tải bản sao lưu trước.</p></main>`;
+    ${row('Xóa dữ liệu', 'Xóa mọi nhóm và khoản chi khỏi trình duyệt này. Nhóm đã mời người khác vẫn còn ở máy của họ.', button('Xóa tất cả', 'clear-data', 'danger'))}
+    <p class="callout">Nhóm chưa mời ai chỉ nằm trong trình duyệt này. Khi chủ nhóm mở mục Mời, nhóm được lưu trên mạng để mọi thành viên cùng xem và ghi. Sau 180 ngày không có thay đổi, bản trên mạng tự xóa.</p></main>`;
 }
 
 /* ---------- Sheets ---------- */
 
 function renderInvite(l) {
-  return `<div class="qr-wrap"><img id="invite-qr" alt="Mã QR mở liên kết mời vào ${escapeHtml(l.name)}" width="220" height="220"><p>Mã nhóm <strong class="code">${escapeHtml(l.code)}</strong></p></div><p class="callout">Nhóm chỉ lưu trong trình duyệt này, nên liên kết chưa mở được trên máy khác. Để chia tiền ngay, hãy thêm mọi người bằng tên.</p><div class="sheet-actions">${button('Thêm bằng tên', 'members', 'primary', 'people')}${button('Sao chép liên kết', 'copy-invite', 'secondary', 'copy')}${navigator.share ? button('Chia sẻ', 'share-invite') : ''}</div>`;
+  const ready = isShared(l) && !l.sync.lost && !l.sync.ops.some(op => op.type === 'rotateInvite');
+  const byName = isHost(l) ? button('Thêm bằng tên', 'members', 'secondary', 'people') : '';
+  if (!ready) return state.share?.error
+    ? `<p class="callout" role="alert">${escapeHtml(state.share.error)}</p><div class="sheet-actions">${button('Thử lại', 'invite', 'primary')}${byName}</div>`
+    : '<div class="qr-wrap"><div class="qr-wait"></div><p role="status">Đang tạo liên kết mời…</p></div>';
+  const note = isLocal && !l.sync.base ? 'Trang đang chạy trên máy này nên máy khác chưa mở được liên kết.' : l.requireApproval ? 'Người quét mã sẽ chờ bạn duyệt rồi mới vào nhóm.' : 'Ai quét mã này đều vào được nhóm, xem và ghi khoản chi.';
+  return `<div class="qr-wrap"><img id="invite-qr" alt="Mã QR mở liên kết mời vào ${escapeHtml(l.name)}" width="220" height="220"><p>Mã nhóm <strong class="code">${escapeHtml(l.code)}</strong></p></div><p class="callout">${note}</p><div class="sheet-actions">${navigator.share ? button('Chia sẻ', 'share-invite', 'primary') : ''}${button('Sao chép liên kết', 'copy-invite', navigator.share ? 'secondary' : 'primary', 'copy')}${byName}</div>`;
+}
+
+// Opening the invite is what puts a group online, so nothing leaves the browser before that.
+async function openInvite(l) {
+  if (!l || l.sync?.lost) return;
+  state.share = {};
+  openModal('invite');
+  if (isShared(l) && !l.sync.ops.length) return;
+  try {
+    if (!isShared(l)) await shared.share(l.id);
+    else { await shared.sync(l.id); if (getLobby(l.id)?.sync?.ops.length) throw new Error('Chưa kết nối được. Kiểm tra mạng rồi thử lại.'); }
+  } catch (err) { state.share = { error: err.code === 'storage' ? 'Trang này chưa nối với nơi lưu nhóm chung nên chưa mời được máy khác. Bạn vẫn thêm mọi người bằng tên được.' : err.message }; }
+  if (state.modal === 'invite' && state.activeId === l.id) render();
 }
 
 const personTile = (type, name, m, checked) => `<label class="person"><input type="${type}" name="${name}" value="${m.id}" aria-label="${escapeHtml(m.name)}" ${checked ? 'checked' : ''}><span class="avatar" aria-hidden="true">${initial(shortName(m.name))}<i>${icon('check')}</i></span><span class="person-name" title="${escapeHtml(m.name)}">${escapeHtml(shortName(m.name))}</span></label>`;
@@ -224,7 +263,7 @@ function renderLobbyMenu(l) {
   const host = isHost(l), items = [button('Thành viên', 'members', 'menu', 'people'), button('Mời vào nhóm', 'invite', 'menu', 'qr')];
   if (host) {
     items.push(button(l.requireApproval ? 'Cho vào nhóm không cần duyệt' : 'Bắt buộc duyệt người mới', 'toggle-approval', 'menu'));
-    if (transferCandidate(l)) items.push(button('Chuyển quyền chủ nhóm', 'transfer-host', 'menu'));
+    if (transferCandidates(l).length) items.push(button('Chuyển quyền chủ nhóm', 'transfer-host', 'menu'));
     items.push(button('Đổi liên kết mời', 'revoke-invite', 'menu'));
     if (l.status === 'active') items.push(button('Khóa nhóm', 'toggle-lock', 'menu', 'lock'));
     else if (canTransition(l.status, 'active')) items.push(button('Mở lại nhóm', 'toggle-lock', 'menu', 'lock'));
@@ -233,7 +272,10 @@ function renderLobbyMenu(l) {
   return `<div class="menu-list">${items.join('')}</div>`;
 }
 
+const renderTransfer = l => `<form class="form" data-form="transfer"><fieldset><legend>Ai sẽ quản lý nhóm?</legend><div class="people-grid">${transferCandidates(l).map((m, i) => personTile('radio', 'member', m, !i)).join('')}</div></fieldset><p class="hint">Bạn vẫn ở trong nhóm nhưng không quản lý nhóm nữa.</p>${formError}<button class="button primary full" type="submit">Chuyển quyền</button></form>`;
+
 const sheets = {
+  transfer: { title: () => 'Chuyển quyền chủ nhóm', body: renderTransfer },
   invite: { title: l => `Mời vào ${escapeHtml(l.name)}`, body: renderInvite },
   expense: { title: () => state.editId ? 'Sửa khoản chi' : 'Thêm khoản chi', body: l => renderExpenseForm(l, state.editId) },
   'lobby-menu': { title: () => 'Tùy chọn nhóm', body: renderLobbyMenu },
@@ -252,6 +294,7 @@ const lastValues = new Map();
 const motionOk = () => !matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 function render() {
+  stale = false;
   const l = lobby(), page = state.page;
   const content = page === 'create' ? renderCreate() : page === 'join' ? renderJoin() : page === 'settings' ? renderSettings() : page === 'bill' && state.bill ? renderBill(state.bill) : views[page] && l ? views[page](l) : renderHome();
   const sheet = l && sheets[state.modal];
@@ -306,6 +349,7 @@ const groupTitle = () => app.querySelector('.group-title') || app.querySelector(
 function show(direction, scroll = 0) {
   const before = groupTitle(), start = before && { box: before.getBoundingClientRect(), size: parseFloat(getComputedStyle(before).fontSize) };
   state.modal = null; state.editId = null; entering = true;
+  nextLook = 0; // a page that just opened asks for the latest at once
   render();
   scrollTo(0, scroll);
   const main = app.querySelector('#main');
@@ -421,11 +465,12 @@ function updateSplit(form) {
 /* ---------- Actions ---------- */
 
 function defaultLobbyName() { return `Buổi đi chơi ${new Intl.DateTimeFormat('vi-VN', { day: 'numeric', month: 'numeric' }).format(new Date())}`; }
-function transferCandidate(l) { return l.members.find(m => m.id !== l.hostMemberId && !m.inactive && m.userId); }
+const transferCandidates = l => activeMembers(l).filter(m => m.id !== l.hostMemberId && m.userId);
 function createLobby(name, hostName, approval) {
-  const host = { ...makeMember(hostName), userId: guestId }, at = now();
-  const l = { id: makeId(16), code: shortCode(), inviteToken: makeId(32), name: name.trim() || defaultLobbyName(), hostId: guestId, hostMemberId: host.id, status: 'active', requireApproval: Boolean(approval), members: [host], expenses: [], pendingClaims: [], currency: 'VND', createdAt: at, updatedAt: at };
-  state.lobbies.push(l); persist();
+  const host = { ...makeMember(hostName), userId: me }, at = now();
+  const l = { id: makeId(16), code: shortCode(), inviteToken: makeId(32), name: name.trim() || defaultLobbyName(), hostId: me, hostMemberId: host.id, status: 'active', requireApproval: Boolean(approval), members: [host], expenses: [], pendingClaims: [], currency: 'VND', createdAt: at, updatedAt: at };
+  localStorage.setItem(nameKey, host.name);
+  putLobby(l);
   return l;
 }
 async function copyText(value, message = 'Đã sao chép') {
@@ -436,7 +481,10 @@ async function copyText(value, message = 'Đã sao chép') {
 const actions = {
   home: () => go('home'),
   create: () => go('create'),
-  join: () => go('join'),
+  join: () => { state.join = null; go('join'); },
+  'enter-code': () => { state.join = null; go('join', { replace: true }); },
+  'retry-join': () => openJoin(state.join.target),
+  'join-as': (l, id) => joinGroup({ memberId: id }),
   settings: () => go('settings'),
   lobby: () => go('lobby'),
   members: () => go('members'),
@@ -445,7 +493,7 @@ const actions = {
   'first-expense': () => { if (history.state?.prev === 'lobby') { addEventListener('popstate', () => openModal('expense'), { once: true }); history.back(); } else { go('lobby'); openModal('expense'); } },
   'open-lobby': (l, id) => { state.activeId = id; go('lobby'); },
   'close-modal': () => closeModal(),
-  invite: () => openModal('invite'),
+  invite: l => openInvite(l),
   'lobby-menu': () => openModal('lobby-menu'),
   expense: () => { state.editId = null; openModal('expense'); },
   'edit-expense': (l, id) => { const e = l?.expenses.find(x => x.id === id); if (!e || !canEdit(l, e)) return; state.editId = id; openModal('expense'); },
@@ -453,12 +501,12 @@ const actions = {
   'delete-expense': async l => {
     const e = l?.expenses.find(x => x.id === state.editId);
     if (!e || !canEdit(l, e)) return;
-    patchLobby(l.id, x => ({ expenses: x.expenses.filter(y => y.id !== e.id) }));
+    shared.change(l.id, { type: 'deleteExpense', expense: e.id });
     await closeModal(true);
     toast(`Đã xóa ${e.description}`, { action: { label: 'Hoàn tác', run: () => {
       const back = state.lobbies.find(x => x.id === l.id), ids = new Set(back ? activeMembers(back).map(m => m.id) : []);
       if (back?.status !== 'active' || ![e.payerId, ...e.participantIds].every(id => ids.has(id))) return toast('Nhóm đã thay đổi nên không hoàn tác được', { kind: 'warn' });
-      patchLobby(l.id, x => ({ expenses: [...x.expenses, e] })); freshId = e.id;
+      shared.change(l.id, { type: 'saveExpense', expense: e }); freshId = e.id;
       if (!state.modal) render();
     } } });
   },
@@ -480,11 +528,10 @@ const actions = {
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     toast('Đã lưu ảnh hóa đơn');
   },
-  'copy-identity': () => copyText(guestId, 'Đã sao chép mã trình duyệt'),
   'share-invite': async l => { try { await navigator.share({ title: `Vào nhóm ${l.name}`, url: inviteUrl(l) }); } catch (err) { if (err.name !== 'AbortError') copyText(inviteUrl(l), 'Đã sao chép liên kết mời'); } },
   export: () => {
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([JSON.stringify({ version: 1, lobbies: state.lobbies }, null, 2)], { type: 'application/json' }));
+    a.href = URL.createObjectURL(new Blob([JSON.stringify({ version: 1, lobbies: state.lobbies.map(({ sync, ...l }) => l) }, null, 2)], { type: 'application/json' }));
     a.download = 'nodi-backup.json'; a.click(); URL.revokeObjectURL(a.href);
     toast('Đã tải bản sao lưu');
   },
@@ -498,54 +545,124 @@ const actions = {
 const hostActions = {
   'toggle-lock': l => {
     const next = l.status === 'active' ? 'locked' : 'active';
-    updateLobby(l.id, x => transitionLobby(x, next));
+    shared.change(l.id, { type: 'status', to: next });
     state.modal = null; render(); toast(next === 'locked' ? 'Đã khóa nhóm' : 'Đã mở lại nhóm');
   },
   archive: l => {
     if (!confirm(`Lưu trữ ${l.name}? Nhóm sẽ chỉ còn để xem và không mở lại được.`)) return;
-    updateLobby(l.id, x => transitionLobby(x, 'archived')); go('home'); toast('Đã lưu trữ nhóm');
+    shared.change(l.id, { type: 'status', to: 'archived' }); go('home'); toast('Đã lưu trữ nhóm');
   },
-  'toggle-approval': l => { patchLobby(l.id, { requireApproval: !l.requireApproval }); render(); toast(l.requireApproval ? 'Người mới vào nhóm không cần duyệt' : 'Người mới phải chờ bạn duyệt'); },
+  'toggle-approval': l => { shared.change(l.id, { type: 'approval', on: !l.requireApproval }); render(); toast(l.requireApproval ? 'Người mới vào nhóm không cần duyệt' : 'Người mới phải chờ bạn duyệt'); },
   'revoke-invite': l => {
-    if (!confirm('Đổi liên kết mời? Liên kết cũ sẽ không dùng được nữa.')) return;
-    patchLobby(l.id, { inviteToken: makeId(32) }); state.modal = 'invite'; render(); toast('Đã đổi liên kết mời');
+    if (!confirm('Đổi liên kết mời? Mã QR và liên kết cũ sẽ không dùng được nữa.')) return;
+    shared.change(l.id, { type: 'rotateInvite', token: makeId(32) });
+    openInvite(lobby());
   },
-  'mark-settled': l => {
-    updateLobby(l.id, x => transitionLobby(x.status === 'settling' ? x : transitionLobby(x, 'settling'), 'settled'));
-    patchLobby(l.id, { settledAt: now() });
-    go('settle'); toast('Nhóm đã quyết toán');
-  },
+  'mark-settled': l => { shared.change(l.id, { type: 'settle' }); go('settle'); toast('Nhóm đã quyết toán'); },
   'save-bill': l => {
-    if (l.status !== 'settled') return;
-    const settledAt = settledTime(l);
-    const bill = makeBill({ name: l.name, currency: l.currency || 'VND', members: activeMembers(l), expenses: [...l.expenses].sort((a, b) => -byNewest(a, b)), moves: settlePlan(l), settledAt });
-    patchLobby(l.id, x => ({ settledAt, bills: [...(x.bills || []), bill] }));
-    state.bill = bill; freshBill = true; go('bill');
+    shared.change(l.id, { type: 'saveBill' });
+    state.bill = savedBill(lobby()); freshBill = true; go('bill');
   },
-  'transfer-host': l => {
-    const next = transferCandidate(l);
-    if (!next || !confirm(`Chuyển quyền chủ nhóm cho ${next.name}? Bạn sẽ không quản lý nhóm này nữa.`)) return;
-    patchLobby(l.id, { hostId: next.userId, hostMemberId: next.id }); state.modal = null; render(); toast(`${next.name} là chủ nhóm mới`);
-  },
+  'transfer-host': () => openModal('transfer'),
   'remove-member': (l, id) => {
     const m = l.members.find(x => x.id === id);
     if (!m) return;
     if (l.expenses.some(e => e.payerId === id || Object.hasOwn(e.shares || {}, id))) return toast(`${m.name} đang có trong khoản chi nên chưa xóa được. Sửa các khoản đó trước.`, { kind: 'warn' });
     if (!confirm(`Xóa ${m.name} khỏi nhóm?`)) return;
-    patchLobby(l.id, x => ({ members: x.members.map(a => a.id === id ? { ...a, inactive: true } : a) })); render(); toast(`Đã xóa ${m.name}`);
+    shared.change(l.id, { type: 'removeMember', member: id }); render(); toast(`Đã xóa ${m.name}`);
   },
-  'approve-claim': (l, id) => {
-    const claim = l.pendingClaims.find(c => c.id === id);
-    if (!claim) return;
-    const target = claim.memberId && l.members.find(m => m.id === claim.memberId && m.isGhost && !m.userId);
-    const stale = l.members.some(m => m.userId === claim.userId) || (claim.memberId && !target);
-    patchLobby(l.id, x => ({
-      members: stale ? x.members : claim.memberId ? x.members.map(m => m.id === claim.memberId ? { ...m, isGhost: false, userId: claim.userId } : m) : [...x.members, { ...makeMember(claim.name), userId: claim.userId }],
-      pendingClaims: x.pendingClaims.filter(c => c.id !== id),
-    }));
-    render(); toast(stale ? 'Yêu cầu này không còn hiệu lực' : `${claim.name} đã vào nhóm`, { kind: stale ? 'warn' : 'done' });
-  },
+  'approve-claim': (l, id) => { const c = l.pendingClaims.find(x => x.id === id); shared.change(l.id, { type: 'answerClaim', claim: id, accept: true }); render(); toast(`${c.name} đã vào nhóm`); },
+  'decline-claim': (l, id) => { const c = l.pendingClaims.find(x => x.id === id); shared.change(l.id, { type: 'answerClaim', claim: id, accept: false }); render(); toast(`Đã từ chối ${c.name}`); },
 };
+
+/* ---------- Joining from another device ---------- */
+
+function enterGroup(reply) {
+  const l = shared.adopt(reply);
+  state.join = null; state.activeId = l.id;
+  go('lobby', { replace: true });
+  return l;
+}
+
+// Someone already in the group goes straight to it; anyone else picks a name first.
+async function openJoin(target, quiet = false) {
+  const job = quiet ? state.join : { target, loading: true };
+  if (!quiet) { state.join = job; state.page = 'join'; render(); }
+  try {
+    const reply = await shared.open(target);
+    if (state.join !== job || state.page !== 'join') return;
+    if (reply.lobby) { const l = enterGroup(reply); if (quiet) toast(`Đã vào ${l.name}`); return; }
+    const answered = job.preview?.pending && !reply.preview.pending;
+    if (quiet && !answered) return;
+    state.join = { target, preview: reply.preview };
+    if (answered) toast('Yêu cầu của bạn chưa được chấp nhận', { kind: 'warn' });
+  } catch (err) {
+    if (quiet || state.join !== job) return;
+    // Without a connection, a group already on this device can still be read.
+    const own = state.lobbies.find(l => l.inviteToken === target.token && myMember(l) && !l.sync?.lost);
+    if (own && err.code !== 'gone') { state.join = null; state.activeId = own.id; return go('lobby', { replace: true }); }
+    state.join = { target, error: err.code === 'gone' && target.token ? 'Liên kết mời này không còn dùng được. Hãy xin chủ nhóm mã mới.' : err.message };
+  }
+  render();
+}
+
+let joining = false;
+async function joinGroup(who) {
+  if (joining) return;
+  joining = true;
+  const job = state.join;
+  try {
+    const reply = await shared.join(job.target, who);
+    if (who.name) localStorage.setItem(nameKey, who.name);
+    if (state.join !== job || state.page !== 'join') return;
+    if (reply.pending) { state.join = { ...job, preview: { ...job.preview, pending: true } }; return render(); }
+    const l = enterGroup(reply);
+    toast(`Đã vào ${l.name}`);
+  } catch (err) {
+    if (who.memberId && !err.code) openJoin(job.target); // the name was just taken, so show who is left
+    throw err;
+  } finally { joining = false; }
+}
+
+/* ---------- Changes from other devices ---------- */
+
+let stale = false, lastChange = Date.now();
+function remoteUpdate(before, after) {
+  if (after.sync?.v !== before.sync?.v) lastChange = Date.now();
+  if (after.id === state.activeId && state.page !== 'home') {
+    const had = new Set(before.members.filter(m => m.userId && !m.inactive).map(m => m.userId)), known = new Set(before.expenses.map(e => e.id));
+    const person = after.members.find(m => m.userId && !m.inactive && !had.has(m.userId)), expense = after.expenses.find(e => !known.has(e.id) && e.createdBy !== me);
+    const claim = isHost(after) && after.pendingClaims.find(c => !before.pendingClaims.some(x => x.id === c.id));
+    if (claim) toast(`${claim.name} đang chờ bạn duyệt`, { action: { label: 'Duyệt', run: () => { if (getLobby(after.id)?.pendingClaims.some(c => c.id === claim.id)) hostActions['approve-claim'](getLobby(after.id), claim.id); } } });
+    else if (person) toast(`${person.name} đã vào nhóm`);
+    else if (expense) { freshId = expense.id; toast(`${after.members.find(m => m.userId === expense.createdBy)?.name || 'Có người'} thêm ${expense.description}`); }
+  }
+  if (after.id === state.activeId || state.page === 'home') { stale = true; refresh(); }
+}
+
+// Never redraws under an open sheet or a field in use; the update waits instead.
+function refresh() {
+  const at = document.activeElement, typing = at?.matches?.('input') && at.value && app.contains(at);
+  if (!stale || state.modal || typing || ['create', 'join', 'bill', 'settings'].includes(state.page)) return;
+  const focus = at?.dataset?.action && app.contains(at) ? `[data-action="${at.dataset.action}"]${at.dataset.id ? `[data-id="${at.dataset.id}"]` : ''}` : at?.id && app.contains(at) ? `#${at.id}` : null;
+  render();
+  if (focus) app.querySelector(focus)?.focus({ preventScroll: true });
+}
+
+// Quick while a group is changing, slower once it goes quiet, nothing in a hidden tab.
+let nextLook = 0;
+function look(now = false) {
+  if (document.hidden || (!now && Date.now() < nextLook)) return;
+  const quiet = Date.now() - lastChange > 120000, l = lobby();
+  refresh();
+  if (state.page === 'join') { nextLook = Date.now() + 6000; if (state.join?.preview?.pending) openJoin(state.join.target, true); return; }
+  const open = l && state.page !== 'home';
+  nextLook = Date.now() + (!open ? 30000 : quiet ? 12000 : 4000);
+  for (const x of open ? [l] : state.lobbies) if (isShared(x)) shared.sync(x.id);
+}
+setInterval(look, 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { lastChange = Date.now(); look(true); } });
+window.addEventListener('online', () => look(true));
 
 app.addEventListener('click', async e => {
   const target = e.target.closest('[data-action]');
@@ -576,40 +693,32 @@ const submits = {
     const l = createLobby(data.get('name'), data.get('host'), data.has('approval'));
     state.activeId = l.id; go('lobby', { replace: true }); go('members'); app.querySelector('#new-member')?.focus();
   },
-  join(data) {
-    const code = String(data.get('code') || '').trim().toUpperCase(), token = inviteParam();
-    const target = (token && state.lobbies.find(l => l.inviteToken === token)) || state.lobbies.find(l => l.code === code);
-    if (!target) throw Error('Không có nhóm nào dùng mã này trên trình duyệt này. Kiểm tra lại mã, hoặc mở lại bằng trình duyệt đã tạo nhóm.');
-    state.activeId = target.id;
-    if (target.members.some(m => m.userId === guestId)) return go('lobby', { replace: true });
-    const member = { ...makeMember(data.get('name')), userId: guestId }, claimId = String(data.get('claimMember') || '');
-    if (claimId && !target.members.some(m => m.id === claimId && m.isGhost && !m.userId)) throw Error('Tên này đã có người nhận. Hãy chọn tên khác.');
-    if (target.pendingClaims?.some(c => c.userId === guestId || (claimId && c.memberId === claimId))) throw Error('Đã có yêu cầu đang chờ chủ nhóm duyệt.');
-    if (claimId || target.requireApproval) {
-      patchLobby(target.id, x => ({ pendingClaims: [...(x.pendingClaims || []), { id: makeId(), memberId: claimId || null, name: member.name, userId: guestId }] }));
-      go('home'); return toast('Đã gửi yêu cầu. Chờ chủ nhóm duyệt');
-    }
-    patchLobby(target.id, x => ({ members: [...x.members, member] })); go('lobby', { replace: true }); toast(`Đã vào ${target.name}`);
+  code(data) { const code = String(data.get('code') || '').trim().toUpperCase(); if (!/^[A-Z2-9]{6}$/.test(code)) fail('Mã gồm 6 chữ và số. Kiểm tra lại mã.', 'code'); return openJoin({ code }); },
+  join(data) { return joinGroup({ name: String(data.get('name')).trim() }); },
+  transfer(data) {
+    const l = lobby(), next = l.members.find(m => m.id === data.get('member'));
+    shared.change(l.id, { type: 'transferHost', member: next?.id });
+    state.modal = null; render(); toast(`${next.name} là chủ nhóm mới`);
   },
   'add-member'(data) {
     const l = lobby();
     if (l.status !== 'active' || !isHost(l)) throw Error('Chỉ chủ nhóm thêm được người, khi nhóm đang mở.');
     const member = makeMember(data.get('name'), true);
-    patchLobby(l.id, x => ({ members: [...x.members, member] }));
+    shared.change(l.id, { type: 'addMember', member: member.id, name: member.name });
     freshId = member.id; render(); app.querySelector('#new-member')?.focus(); toast(`Đã thêm ${member.name}`);
   },
   async expense(data, form) {
     const l = lobby(), { amount, custom, ids, parts, left } = readSplit(form), description = String(data.get('description')).trim(), payerId = data.get('payer');
     const editId = form.dataset.edit, old = editId ? l.expenses.find(x => x.id === editId) : null, active = new Set(activeMembers(l).map(m => m.id));
     if (l.status !== 'active') throw Error('Nhóm không còn mở. Mở lại nhóm để lưu khoản chi.');
-    if (editId && (!old || !canEdit(l, old))) throw Error('Chỉ người đã trả hoặc chủ nhóm sửa được khoản này.');
+    if (editId && (!old || !canEdit(l, old))) throw Error('Chỉ người ghi, người trả hoặc chủ nhóm sửa được khoản này.');
     if (amount < 1) fail('Nhập số tiền lớn hơn 0.', 'amount');
     if (!description) fail('Nhập nội dung khoản chi, ví dụ "Bữa tối".', 'description');
     if (!active.has(payerId) || ids.some(id => !active.has(id))) throw Error('Có người vừa rời nhóm. Đóng và mở lại biểu mẫu để cập nhật.');
     if (!ids.length) throw Error('Chọn ít nhất một người để chia.');
     if (custom && left) throw Error(left > 0 ? `Còn ${money(left)} chưa chia cho ai.` : `Các phần đang vượt tổng ${money(-left)}.`);
     const at = now(), item = { id: editId || makeId(), amount, description, payerId, participantIds: ids, shares: custom ? parts : splitAmount(amount, ids), custom, createdAt: old?.createdAt || at, updatedAt: at };
-    patchLobby(l.id, x => ({ expenses: old ? x.expenses.map(e => e.id === editId ? item : e) : [...x.expenses, item] }));
+    shared.change(l.id, { type: 'saveExpense', expense: item });
     freshId = item.id; await closeModal(true); toast(old ? 'Đã lưu thay đổi' : `Đã thêm ${description}`);
   },
 };
@@ -622,7 +731,7 @@ app.addEventListener('submit', async e => {
   catch (err) { const box = form.querySelector('[data-error]'); box.textContent = err.message; box.hidden = false; const field = form.elements[err.field]; field?.setAttribute('aria-invalid', 'true'); field?.focus(); }
 });
 
-window.addEventListener('storage', e => { if (e.key === storeKey) { state.lobbies = loadLobbies(); if (!state.modal && !['create', 'join'].includes(state.page)) render(); } });
+window.addEventListener('storage', e => { if (e.key === storeKey) { state.lobbies = loadLobbies(); stale = true; refresh(); } });
 
 async function openBillLink() {
   if (!location.hash.startsWith('#bill=')) return false;
@@ -635,6 +744,7 @@ window.addEventListener('hashchange', openBillLink);
 
 history.scrollRestoration = 'manual';
 applyTheme();
-if (inviteParam()) state.page = 'join';
+if (inviteParam()) { state.page = 'join'; state.join = { loading: true }; }
 if (!location.hash) { entry = { page: state.page }; history.replaceState(entry, ''); }
-if (!await openBillLink()) render();
+if (!await openBillLink()) { if (inviteParam()) openJoin({ token: inviteParam() }); else render(); }
+look(true);

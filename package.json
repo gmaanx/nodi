@@ -3,11 +3,11 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Local-first group expense sharing with optimized settlement.",
+  "description": "Group expense sharing with shared groups and optimized settlement.",
   "scripts": {
     "start": "npm run build:vendor && node dev-server.mjs",
     "test": "node --test",
-    "check": "node --check app.js && node --check web.js && node --check bill.js && node --check ink.js && node --check toast.js && node --check domain.js && node --check dev-server.mjs",
+    "check": "node --check app.js && node --check web.js && node --check bill.js && node --check ink.js && node --check toast.js && node --check domain.js && node --check ops.js && node --check sync.js && node --check api/groups.js && node --check api/_store.js && node --check dev-server.mjs",
     "build": "npm run build:vendor && node build-static.mjs",
     "build:vendor": "esbuild node_modules/qrcode/lib/browser.js --bundle --format=esm --platform=browser --outfile=vendor/qrcode.js"
   },
