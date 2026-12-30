@@ -35,7 +35,7 @@ Geist Sans where already available, otherwise a system sans stack with strong Vi
 
 ## Shape and layout
 
-Use an 8px base spacing rhythm, 8–14px control radii, compact contextual panels, and 44px minimum touch controls. Prefer whitespace and dividers over nested cards. On mobile, keep core lobby actions within thumb reach and respect safe-area insets. On wide screens, use up to 1040px: home and settlement pair text with the debt web, a group pairs its expenses with member balances. Forms and lists stay within 600px.
+Use an 8px base spacing rhythm, 8–14px control radii, compact contextual panels, and 44px minimum touch controls. Prefer whitespace and dividers over nested cards. On mobile, keep core lobby actions within thumb reach and respect safe-area insets. On wide screens, use up to 1040px: settlement pairs its transfers with the debt web, a group pairs its expenses with member balances. Forms and lists stay within 600px.
 
 ## Components and states
 
@@ -48,11 +48,12 @@ One curve, `cubic-bezier(.22,1,.36,1)`: 150ms for feedback, 240–380ms for shee
 - Focal moment: the debt web pulls every pairwise debt down to the final transfers, once on arrival. The transfer list is readable the whole time, and a toggle replays it.
 - Continuity: a group's name travels between its home row and its page (View Transitions).
 - Feedback: totals count from their previous value, a new row lands with a fading accent tint, sheets leave faster than they arrive.
-- Reduced motion keeps short fades and colour changes, and shows the debt web already settled.
+- Home start buttons: hover or keyboard focus floods the page with its inverse from the pointer, and drains where it leaves. Home only, mouse and keyboard only.
+- Reduced motion inverts just the button, keeps short fades and colour changes, and shows the debt web already settled.
 
 ## Interface signature
 
-The debt web (`web.js`) is the one rich element. It always draws real solver output, including the first-use example. It appears for 3–8 people with a non-trivial result; plain sender → recipient rows always carry the same information, so nobody has to read the graph.
+The debt web (`web.js`) is the one rich element. It always draws real solver output and lives on the settlement page only. It appears for 3–8 people with a non-trivial result; plain sender → recipient rows always carry the same information, so nobody has to read the graph.
 
 ## Voice
 

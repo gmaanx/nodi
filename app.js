@@ -68,26 +68,13 @@ function webFor(l, balances, plan) {
   return debtWeb({ people, raw, plan, view: entering && motionOk() ? 'raw' : 'plan', escape: escapeHtml, money: n => money(n, l), label: `Sơ đồ chuyển tiền: ${plan.map(m => `${memberName(l, m.from)} chuyển ${memberName(l, m.to)} ${money(m.amount, l)}`).join('; ')}` });
 }
 
-// A worked example for first use. Its figures go through the same solver as real groups.
-const example = (() => {
-  const members = ['An', 'Bình', 'Chi', 'Dũng'].map((name, i) => ({ id: `m${i}`, name }));
-  const ids = members.map(m => m.id);
-  const pay = (payerId, amount) => ({ payerId, amount, shares: splitAmount(amount, ids) });
-  return { members, expenses: [pay('m0', 800000), pay('m1', 480000), pay('m2', 160000)], currency: 'VND' };
-})();
-
-function renderExample() {
-  const balances = calculateBalances(example.members, example.expenses);
-  return `<section class="home-side" aria-labelledby="example-title"><h2 id="example-title">Ví dụ một buổi tối bốn người</h2><p class="muted">An trả tiền lẩu ${money(800000, example)}, Bình trả karaoke ${money(480000, example)}, Chi trả cà phê ${money(160000, example)}.</p>${webFor(example, balances, settleBalances(balances))}</section>`;
-}
-
 function renderHome() {
   const recent = [...state.lobbies].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const rows = recent.map(l => {
     const { values, error } = tryBalances(l), mine = myMember(l), net = values[mine?.id] || 0;
     return `<li><button type="button" class="lobby-row" data-action="open-lobby" data-id="${l.id}"><span class="row-main"><span class="lobby-title">${escapeHtml(l.name)}</span><span class="meta">${activeMembers(l).length} người · ${statusLabel(l.status)} · ${dateLabel(l.updatedAt)}</span></span><span class="row-end"><span class="money strong">${money(total(l), l)}</span>${mine && !error && l.expenses.length ? `<span class="meta money ${net > 0 ? 'positive' : net < 0 ? 'negative' : ''}">${standing(net, l)}</span>` : ''}</span></button></li>`;
   }).join('');
-  return `<main id="main" tabindex="-1" class="home"><div class="home-intro"><h1>Chia tiền nhóm, chuyển ít lần nhất</h1><p>Ghi ai đã trả khoản nào. nodi cộng trừ các khoản nợ chéo rồi chỉ ra ai cần chuyển cho ai.</p><div class="actions">${button('Tạo nhóm', 'create', 'primary', 'plus')}${button('Nhập mã nhóm', 'join', 'secondary', 'qr')}</div></div>${recent.length ? `<section class="home-side" aria-labelledby="recent-title"><h2 id="recent-title">Nhóm gần đây</h2><ul class="list">${rows}</ul></section>` : renderExample()}</main>`;
+  return `<main id="main" tabindex="-1" class="home ${recent.length ? '' : 'bare'}"><div class="home-intro"><h1>Chia tiền nhóm</h1><p>Ghi lại ai trả gì, nodi tính ai chuyển cho ai.</p><div class="actions">${button('Tạo nhóm', 'create', 'primary flips', 'plus')}${button('Nhập mã nhóm', 'join', 'secondary flips', 'qr')}</div></div>${recent.length ? `<section class="home-side" aria-labelledby="recent-title"><h2 id="recent-title">Nhóm gần đây</h2><ul class="list">${rows}</ul></section>` : ''}</main>`;
 }
 
 function renderCreate() {
@@ -269,6 +256,7 @@ function openModal(type) {
 // Page changes cross-fade; a group's name travels between its row and its page.
 function go(page) {
   const from = state.page;
+  unflip();
   const nameRow = () => { const el = app.querySelector(`.lobby-row[data-id="${state.activeId}"] .lobby-title`); if (el) el.style.viewTransitionName = 'group-title'; };
   if (from === 'home' && page === 'lobby') nameRow();
   state.page = page; state.modal = null; state.editId = null;
@@ -299,6 +287,49 @@ function tweenFigures() {
     requestAnimationFrame(step);
   });
 }
+
+// Hovering a start button floods the whole page with its inverse, spreading
+// from the pointer and draining to wherever the pointer leaves.
+const flood = document.querySelector('#flood');
+let floodTimer = 0;
+const circle = (radius, x, y) => `circle(${radius}px at ${x}px ${y}px)`;
+function flip(x, y) {
+  clearTimeout(floodTimer);
+  if (!motionOk() || flood.classList.contains('on')) return;
+  if (getComputedStyle(flood).visibility === 'hidden') {
+    flood.style.transition = 'none';
+    flood.style.clipPath = circle(0, x, y);
+    flood.getBoundingClientRect();
+    flood.style.transition = '';
+  }
+  flood.classList.add('on');
+  flood.style.clipPath = circle(Math.ceil(Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y))) + 2, x, y);
+}
+function unflip(x, y) {
+  clearTimeout(floodTimer);
+  if (!flood.classList.contains('on')) return;
+  flood.classList.remove('on');
+  flood.style.clipPath = x === undefined ? flood.style.clipPath.replace(/^circle\([^ ]+/, 'circle(0px') : circle(0, x, y);
+}
+app.addEventListener('pointerover', e => {
+  const el = e.target.closest('.flips');
+  if (!el || e.pointerType !== 'mouse' || el.contains(e.relatedTarget)) return;
+  clearTimeout(floodTimer);
+  // A short pause ignores a pointer that is only passing through.
+  floodTimer = setTimeout(() => { if (el.isConnected) flip(e.clientX, e.clientY); }, 60);
+});
+app.addEventListener('pointerout', e => {
+  const el = e.target.closest('.flips');
+  if (!el || el.contains(e.relatedTarget)) return;
+  clearTimeout(floodTimer);
+  floodTimer = setTimeout(() => unflip(e.clientX, e.clientY), 90);
+});
+app.addEventListener('focusin', e => {
+  if (!e.target.matches('.flips:focus-visible')) return;
+  const box = e.target.getBoundingClientRect();
+  flip(box.x + box.width / 2, box.y + box.height / 2);
+});
+app.addEventListener('focusout', e => { if (e.target.matches('.flips')) floodTimer = setTimeout(unflip, 90); });
 
 function playWeb() {
   clearTimeout(webTimer);
